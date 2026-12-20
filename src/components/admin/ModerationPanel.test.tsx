@@ -277,6 +277,8 @@ describe('moderation panel', () => {
       expect(api.updateAdminMedia).toHaveBeenLastCalledWith(['one'], 'approved')
       await waitFor(() => expect(card('one')).not.toBeInTheDocument())
       expect(screen.getAllByRole('article')[0]).toHaveClass('is-active')
+      // Focus follows to the next card a moment after the decided one leaves; wait for it to settle.
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Preview memory from Guest two' })))
 
       fireEvent.keyDown(document.body, { key: 'ArrowRight' })
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Preview memory from Guest three' }))
@@ -288,7 +290,7 @@ describe('moderation panel', () => {
       fireEvent.keyDown(document.activeElement ?? document.body, { key: 'R' })
       expect(api.updateAdminMedia).toHaveBeenLastCalledWith(['three'], 'rejected')
       await waitFor(() => expect(card('three')).not.toBeInTheDocument())
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Preview memory from Guest two' }))
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Preview memory from Guest two' })))
     })
 
     it('does not fire while typing, choosing from a list or holding a modifier', async () => {

@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useRef, useState } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { useModalFocus } from './useModalFocus'
 
 function ModalHarness() {
@@ -47,5 +47,16 @@ describe('useModalFocus', () => {
     await waitFor(() => expect(dialog).toHaveFocus())
     fireEvent.keyDown(document, { key: 'Tab' })
     expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
+  })
+
+  it('leaves focus alone when someone is already inside the dialog before its first frame', () => {
+    const frames: FrameRequestCallback[] = []
+    const spy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.push(callback); return frames.length })
+    render(<ModalHarness />)
+    const continueButton = screen.getByRole('button', { name: 'Continue' })
+    continueButton.focus()
+    act(() => { frames.splice(0).forEach(frame => frame(0)) })
+    expect(continueButton).toHaveFocus()
+    spy.mockRestore()
   })
 })
