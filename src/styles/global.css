@@ -15,7 +15,7 @@ p { text-wrap: pretty; }
 .eyebrow { margin: 0; color: var(--gold-text); font: 500 var(--text-label)/1.4 var(--font-mono); letter-spacing: .12em; text-transform: uppercase; }
 
 /* Buttons: one solid primary, one quiet secondary. */
-.button { display: inline-flex; min-height: 50px; align-items: center; justify-content: center; gap: 10px; padding: 0 24px; border: 1px solid transparent; border-radius: var(--radius-control); font-size: .9375rem; font-weight: 600; letter-spacing: .005em; line-height: 1.2; text-decoration: none; transition: transform 200ms var(--ease-out), box-shadow 200ms var(--ease-out), background-color 200ms, border-color 200ms; }
+.button { display: inline-flex; min-height: 50px; align-items: center; justify-content: center; gap: 10px; padding: 0 24px; border: 1px solid transparent; border-radius: var(--radius-control); font-size: 1rem; font-weight: 600; letter-spacing: .005em; line-height: 1.2; text-decoration: none; transition: transform 200ms var(--ease-out), box-shadow 200ms var(--ease-out), background-color 200ms, border-color 200ms; }
 .button:not(:disabled):hover { transform: translateY(-1px); }
 .button:not(:disabled):active { transform: translateY(0); }
 .button-primary { color: var(--paper); background: var(--navy); box-shadow: 0 1px 0 #ffffff1f inset, 0 10px 24px -12px #033a4e99; }
@@ -31,3 +31,17 @@ p { text-wrap: pretty; }
 @keyframes route-breathe { from { opacity: .55; } to { opacity: 1; } }
 
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; } }
+
+/* The photo booth's icon: a tiny strip of three frames, used wherever the booth is offered. */
+.booth-glyph { --glyph-ink: currentColor; display: inline-grid; flex: none; gap: 1.5px; width: 12px; padding: 1.5px; border: 1.5px solid var(--glyph-ink); border-radius: 2px; }
+.booth-glyph i { display: block; height: 4px; border-radius: .5px; background: var(--glyph-ink); opacity: .85; }
+.button-primary .booth-glyph { --glyph-ink: var(--gold-soft); }
+.button-light .booth-glyph { --glyph-ink: var(--gold-deep); }
+
+/* "Your prints": the guest's own sent prints and whether they are on the wall yet. */
+.my-prints { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 18px; padding: 12px 16px; border: 1px solid #c9a46566; border-radius: 16px; background: #fbf2df; }
+.my-prints-title { margin: 0; font: 400 1.15rem var(--font-display); }
+.my-prints ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.my-prints-item { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px; border-radius: 999px; background: var(--paper); font-size: .875rem; }
+.my-prints-item--approved { color: var(--paper); background: var(--success); }
+.my-prints-more { margin-left: auto; color: var(--navy); font-size: .9375rem; font-weight: 600; }

@@ -7,7 +7,7 @@ import { publicMediaRoute } from './routes/media'
 import { galleryDetailRoute, galleryDownloadRoute, galleryDownloadStatusRoute, galleryRoute } from './routes/gallery'
 import { liveConfigRoute } from './routes/live'
 import { adminBatchGreetingsRoute, adminDeleteGreetingRoute, adminGreetingStatsRoute, adminGreetingsRoute } from './routes/greetings'
-import { completeUploadRoute, prepareUploadsRoute, refreshUploadRoute } from './routes/uploads'
+import { boothSessionRoute, completeUploadRoute, prepareUploadsRoute, refreshUploadRoute, uploadStatusRoute } from './routes/uploads'
 import { cleanupStaleUploads } from './scheduled/cleanup'
 
 export async function fetchHandler(request: Request, env: Env) {
@@ -34,7 +34,10 @@ export async function fetchHandler(request: Request, env: Env) {
     const media = pathname.match(/^\/api\/media\/([0-9a-f-]{36})\/(display|thumbnail|original)$/i)
     if ((request.method === 'GET' || request.method === 'HEAD') && media) return await publicMediaRoute(request,env,media[1],media[2].toLowerCase() as 'display' | 'thumbnail' | 'original')
 
+    if (request.method === 'POST' && pathname === '/api/booth/session') return await boothSessionRoute(request,env)
     if (request.method === 'POST' && pathname === '/api/uploads/prepare') return await prepareUploadsRoute(request,env)
+    const uploadStatus = pathname.match(/^\/api\/uploads\/([0-9a-f-]{36})\/status$/i)
+    if (request.method === 'GET' && uploadStatus) return await uploadStatusRoute(request,env,uploadStatus[1])
     const uploadComplete = pathname.match(/^\/api\/uploads\/([0-9a-f-]{36})\/complete$/i)
     if (request.method === 'POST' && uploadComplete) return await completeUploadRoute(request,env,uploadComplete[1])
     const uploadRefresh = pathname.match(/^\/api\/uploads\/([0-9a-f-]{36})\/refresh$/i)

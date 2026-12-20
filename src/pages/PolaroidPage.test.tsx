@@ -1,629 +1,263 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useEffect } from 'react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocaleProvider } from '../context/LocaleContext'
 import { GalleryVisibilityContext, type GalleryVisibilityContextValue } from '../context/gallery-visibility-context'
-import type { EventSlug, PublicGalleryConfig } from '../../shared/contracts'
-import { DEFAULT_PHOTO_CROP, getBoothLayout, getPhotoGeometry } from '../features/polaroid/render'
-import type { BoothLayout, BoothPhoto, BoothSettings, LoadedPhoto } from '../features/polaroid/types'
+import type { PrepareUploadRequest, PublicGalleryConfig } from '../../shared/contracts'
+import type { BoothPhoto, BoothSettings, LoadedPhoto } from '../features/polaroid/types'
 import PolaroidPage from './PolaroidPage'
 
-const engine = vi.hoisted(() => ({ load: vi.fn(), draw: vi.fn(), export: vi.fn(), pan: vi.fn(), uploads: vi.fn(), refresh: vi.fn() }))
+const engine = vi.hoisted(() => ({
+  load: vi.fn(), draw: vi.fn(), export: vi.fn(), bundle: vi.fn(), save: vi.fn(), loadDraft: vi.fn(), saveDraft: vi.fn(), clearDraft: vi.fn(),
+  session: vi.fn(), prepare: vi.fn(), transfer: vi.fn(), refresh: vi.fn(), camera: vi.fn(),
+}))
 vi.mock('../features/polaroid/render', async importOriginal => {
   const actual = await importOriginal<typeof import('../features/polaroid/render')>()
-  return { ...actual, loadPolaroidPhoto: engine.load, drawPhotobooth: engine.draw, exportPhotobooth: engine.export, boothPositionDelta: engine.pan }
+  return { ...actual, loadPolaroidPhoto: engine.load, drawPhotobooth: engine.draw, exportPhotobooth: engine.export, exportPrintBundle: engine.bundle }
 })
 vi.mock('../features/polaroid/CameraCapture', () => ({
-  CameraCapture: ({ shotCount = 1, aspectRatio, onComplete, onClose }: { shotCount?: 1 | 4; aspectRatio?: number; onComplete: (files: File[]) => void; onClose: () => void }) => (
-    <div role="dialog" aria-label="Camera" data-aspect-ratio={aspectRatio}>
-      <button onClick={() => onComplete(Array.from({ length: shotCount }, (_, index) => new File([`camera-${index + 1}`], `camera-${index + 1}.jpg`, { type: 'image/jpeg' })))}>Complete {shotCount}-photo camera session</button>
-      <button onClick={onClose}>Cancel camera session</button>
+  CameraCapture: ({ shotCount = 1, aspectRatio, onComplete, onClose, onChoosePhoto }: { shotCount?: 1 | 4; aspectRatio?: number; onComplete: (files: File[]) => void; onClose: () => void; onChoosePhoto?: () => void }) => {
+    engine.camera(shotCount, aspectRatio)
+    return <div role="dialog" aria-label="Camera">
+      <button onClick={() => onComplete(Array.from({ length: shotCount }, (_, index) => new File([`camera-${index + 1}`], `camera-${index + 1}.jpg`, { type: 'image/jpeg' })))}>Complete {shotCount}-photo session</button>
+      <button onClick={onClose}>Cancel camera</button>
+      <button onClick={onChoosePhoto}>Choose a photo instead</button>
     </div>
-  ),
-}))
-vi.mock('../components/upload/UploadExperience', () => ({
-  UploadExperience: ({ open, initialFiles, lockedEventSlug, onClose }: { open: boolean; initialFiles: File[]; lockedEventSlug?: EventSlug; onClose: () => void }) => {
-    if (!open) return null
-    engine.uploads(initialFiles, lockedEventSlug)
-    return <div role="dialog" aria-label="Gallery upload"><p>{initialFiles[0]?.name}</p><p data-testid="locked-upload-date">{lockedEventSlug}</p><button onClick={onClose}>Close gallery upload</button></div>
   },
 }))
+vi.mock('../features/polaroid/studio/draftStore', () => ({ loadDraft: engine.loadDraft, saveDraft: engine.saveDraft, clearDraft: engine.clearDraft }))
+vi.mock('../features/polaroid/studio/savePrint', () => ({ savePrintFile: engine.save }))
+vi.mock('../services/api', async importOriginal => {
+  const actual = await importOriginal<typeof import('../services/api')>()
+  return { ...actual, startBoothSession: engine.session, prepareUploads: engine.prepare }
+})
+vi.mock('../services/upload', async importOriginal => {
+  const actual = await importOriginal<typeof import('../services/upload')>()
+  return { ...actual, uploadQueueItem: engine.transfer }
+})
+vi.mock('../components/upload/TurnstileWidget', () => ({
+  TurnstileWidget: ({ onToken }: { onToken: (token: string) => void }) => { useEffect(() => onToken('turnstile-token'), [onToken]); return null },
+}))
 
-const goodPhoto = () => ({ source: document.createElement('canvas'), width: 1600, height: 1200, dispose: vi.fn() }) satisfies LoadedPhoto
+const photo = (width = 1600, height = 1200) => ({ source: document.createElement('canvas'), width, height, dispose: vi.fn() }) satisfies LoadedPhoto
 const file = (name = 'photo.jpg') => new File([name], name, { type: 'image/jpeg' })
 const chooser = () => document.querySelector<HTMLInputElement>('input[type=file]')!
-const drawnPhotos = () => engine.draw.mock.lastCall![1] as (BoothPhoto | null)[]
-const drawnSettings = () => engine.draw.mock.lastCall![2] as BoothSettings
-const savedPhotos = () => engine.export.mock.lastCall![0] as BoothPhoto[]
-const ready = () => waitFor(() => expect(screen.getByRole('button', { name: 'Save PNG' })).toBeEnabled())
+/** The live preview's draws (frame thumbnails render too, without slot caching). */
+const previewDraws = () => engine.draw.mock.calls.filter(call => (call[3] as { cacheSlots?: boolean } | undefined)?.cacheSlots !== false)
+const lastSettings = () => previewDraws().at(-1)![2] as BoothSettings
+const lastPhotos = () => previewDraws().at(-1)![1] as (BoothPhoto | null)[]
 
-function policy(mode: PublicGalleryConfig['mode'] = 'solemnisation', revision = 'revision-1'): PublicGalleryConfig {
+function policy(mode: PublicGalleryConfig['mode'] = 'solemnisation', uploadsEnabled = true): PublicGalleryConfig {
   const events = (['solemnisation', 'reception'] as const).filter(slug => mode === 'both' || slug === mode).map(slug => ({
     id: `event-${slug}`, slug, name: slug, eventDate: slug === 'solemnisation' ? '2027-08-21' : '2027-08-22', displayName: slug, uploadEnabled: true,
   }))
-  return { mode, revision, events, uploadsEnabled: true, serverTime: '2027-08-21T00:00:00.000Z', validUntil: '2027-08-21T00:00:30.000Z', nextTransitionAt: null }
+  return { mode, revision: 'revision-1', events, uploadsEnabled, serverTime: '2027-08-21T00:00:00.000Z', validUntil: '2027-08-21T00:00:30.000Z', nextTransitionAt: null }
 }
 
-function setup(initialConfig: PublicGalleryConfig | null = policy()) {
+function setup(config: PublicGalleryConfig | null = policy()) {
   const user = userEvent.setup()
-  let config = initialConfig
-  let status: GalleryVisibilityContextValue['status'] = config ? 'ready' : 'loading'
-  engine.refresh.mockImplementation(async () => {
-    if (!config || status !== 'ready') throw new Error('Visibility unavailable')
-    return config
-  })
-  const tree = () => <LocaleProvider><GalleryVisibilityContext.Provider value={{ config, status, refresh: engine.refresh }}><MemoryRouter initialEntries={['/photobooth']}><PolaroidPage /></MemoryRouter></GalleryVisibilityContext.Provider></LocaleProvider>
-  const view = render(tree())
-  const changeVisibility = (next: PublicGalleryConfig | null, nextStatus: GalleryVisibilityContextValue['status'] = next ? 'ready' : 'error') => {
-    config = next; status = nextStatus; view.rerender(tree())
-  }
-  return { user, ...view, changeVisibility }
+  const status: GalleryVisibilityContextValue['status'] = config ? 'ready' : 'loading'
+  engine.refresh.mockImplementation(async () => { if (!config) throw new Error('offline'); return config })
+  const tree = <LocaleProvider><GalleryVisibilityContext.Provider value={{ config, status, stale: false, refresh: engine.refresh }}><MemoryRouter initialEntries={['/photobooth']}><PolaroidPage /></MemoryRouter></GalleryVisibilityContext.Provider></LocaleProvider>
+  return { user, ...render(tree) }
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(resolvePromise => { resolve = resolvePromise })
-  return { promise, resolve }
-}
-
-function queuePhotos(count = 4) {
-  const photos = Array.from({ length: count }, goodPhoto)
-  photos.forEach(photo => engine.load.mockResolvedValueOnce(photo))
-  return photos
-}
-
-async function fillFour(user: ReturnType<typeof userEvent.setup>) {
-  const photos = queuePhotos()
-  const files = Array.from({ length: 4 }, (_, index) => file(`pose-${index + 1}.jpg`))
+async function chooseFromRoll(user: ReturnType<typeof userEvent.setup>, files: File[]) {
+  await user.click(screen.getByRole('button', { name: /Choose from your photos/ }))
   await user.upload(chooser(), files)
-  await ready()
-  return { photos, files }
 }
 
 beforeEach(() => {
   vi.resetAllMocks()
-  engine.load.mockImplementation(async () => goodPhoto())
+  engine.load.mockImplementation(async () => photo())
   engine.draw.mockResolvedValue(undefined)
-  engine.export.mockResolvedValue(new Blob(['rendered-frame'], { type: 'image/png' }))
-  engine.pan.mockReturnValue({ positionX: 0.2, positionY: -0.1 })
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ clearRect: vi.fn(), drawImage: vi.fn() } as unknown as CanvasRenderingContext2D)
-  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
-  vi.stubGlobal('URL', class extends URL { static createObjectURL = vi.fn(() => 'blob:keepsake'); static revokeObjectURL = vi.fn() })
+  engine.export.mockResolvedValue(new Blob(['print'], { type: 'image/jpeg' }))
+  engine.bundle.mockResolvedValue({ print: new Blob(['print'], { type: 'image/jpeg' }), derivatives: [], width: 900, height: 2700 })
+  engine.save.mockResolvedValue('shared')
+  engine.loadDraft.mockResolvedValue(null)
+  engine.saveDraft.mockResolvedValue(undefined)
+  engine.clearDraft.mockResolvedValue(undefined)
+  engine.session.mockResolvedValue({ token: 'booth-token', serial: 'AN-7K2Q', expiresAt: new Date(Date.now() + 3_600_000).toISOString() })
+  engine.prepare.mockImplementation(async (payload: PrepareUploadRequest) => ({ uploads: payload.files.map(item => ({ clientId: item.clientId, mediaId: 'media-1', original: { url: 'mock://upload', requiredHeaders: {}, expiresAt: new Date(Date.now() + 600_000).toISOString() } })) }))
+  engine.transfer.mockResolvedValue({ mediaId: 'media-1', status: 'pending' })
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ clearRect: vi.fn(), drawImage: vi.fn(), fillRect: vi.fn(), getImageData: vi.fn(() => ({ data: new Uint8ClampedArray(4) })), putImageData: vi.fn() } as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,AA==')
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = vi.fn(() => 'blob:print'); static revokeObjectURL = vi.fn() })
+  vi.stubGlobal('scrollTo', vi.fn())
 })
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear() })
 
-describe('Wedding photo booth', () => {
-  it('starts with a four-photo strip and keeps export disabled until every frame is filled', async () => {
-    const { user } = setup()
-    expect(screen.getByRole('button', { name: /^Classic strip/ })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('img', { name: /Your photo booth preview/ })).toHaveAttribute('width', '900')
-    expect(screen.getByRole('img', { name: /Your photo booth preview/ })).toHaveAttribute('height', '2700')
-    expect(screen.getByRole('button', { name: 'Save PNG' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Add to gallery' })).toBeDisabled()
-    const firstThree = queuePhotos(3)
-    await user.upload(chooser(), [file('first.jpg'), file('second.jpg'), file('third.jpg')])
-    await screen.findByRole('button', { name: 'Photo 3' })
-    expect(screen.getByRole('button', { name: 'Save PNG' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Add to gallery' })).toBeDisabled()
-
-    const fourth = queuePhotos(1)[0]
-    await user.upload(chooser(), file('fourth.jpg'))
-    await ready()
-
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual([...firstThree, fourth])
-    expect(engine.load.mock.calls.map(([input]) => input.name)).toEqual(['first.jpg', 'second.jpg', 'third.jpg', 'fourth.jpg'])
-    expect(engine.export).not.toHaveBeenCalled()
-    expect(engine.uploads).not.toHaveBeenCalled()
+describe('Wedding photo booth: starting', () => {
+  it('opens on a start screen with three clear ways to begin', () => {
+    setup()
+    expect(screen.getByRole('heading', { name: /Make your Polaroid/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Snap a Polaroid/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Photo strip/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Choose from your photos/ })).toBeEnabled()
+    expect(screen.getByText(/Nothing is shared until you send it/)).toBeInTheDocument()
   })
 
-  it('preserves the order of four uploaded photos and sends the composed PNG to the gallery only when requested', async () => {
-    const { user, changeVisibility } = setup()
-    const { photos, files } = await fillFour(user)
-    expect(engine.load.mock.calls.map(([input]) => input)).toEqual(files)
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(photos)
-    await user.click(screen.getByRole('button', { name: 'Love, airmail' }))
-    await user.type(screen.getByLabelText(/A little caption/), 'Our favourite adventure')
-    changeVisibility(policy('both'))
-    await user.selectOptions(screen.getByLabelText('Wedding date'), 'reception')
-    await user.click(screen.getByRole('button', { name: 'Black & white' }))
-    fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '1.5' } })
-    await ready()
-    expect(engine.export).not.toHaveBeenCalled()
-    expect(engine.uploads).not.toHaveBeenCalled()
-
-    await user.click(screen.getByRole('button', { name: 'Add to gallery' }))
-
-    expect(await screen.findByRole('dialog', { name: 'Gallery upload' })).toBeInTheDocument()
-    expect(engine.export).toHaveBeenLastCalledWith(expect.any(Array), expect.objectContaining({ layout: 'strip', frame: 'airmail', caption: 'Our favourite adventure', celebration: 'reception', finish: 'mono' }))
-    expect(savedPhotos().map(entry => entry.photo)).toEqual(photos)
-    expect(savedPhotos()[0].crop.zoom).toBe(1.5)
-    expect(savedPhotos().slice(1).every(entry => entry.crop.zoom === 1)).toBe(true)
-    const uploaded = engine.uploads.mock.lastCall![0][0] as File
-    expect(uploaded.type).toBe('image/png')
-    expect(uploaded.size).toBe(14)
-    expect(uploaded.name).toMatch(/^aleem-nurulain-strip-airmail-\d+\.png$/)
-    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled()
+  it.each([
+    ['a portrait photo becomes a Polaroid', [photo(1200, 1600)], 'single'],
+    ['a landscape photo becomes a Wide Polaroid', [photo(2400, 1500)], 'wide'],
+    ['four photos become a photo strip', [photo(), photo(), photo(), photo()], 'strip'],
+  ] as const)('chooses the layout from the camera roll: %s', async (_, photos, layout) => {
+    photos.forEach(entry => engine.load.mockResolvedValueOnce(entry))
+    const { user } = setup()
+    await chooseFromRoll(user, photos.map((_, index) => file(`pick-${index}.jpg`)))
+    await waitFor(() => expect(lastSettings().layout).toBe(layout))
+    expect(lastPhotos().filter(Boolean)).toHaveLength(photos.length)
+    expect(screen.getByRole('button', { name: /Send to the wall/ })).toBeEnabled()
   })
 
-  it('retains all four originals and their independent crops while switching through the single-photo option', async () => {
+  it('asks for the missing photos when two are chosen for a strip', async () => {
     const { user } = setup()
-    const { photos } = await fillFour(user)
-    await user.click(screen.getByRole('button', { name: 'Photo 3' }))
-    fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '2' } })
-    await user.click(screen.getByRole('button', { name: 'Rotate photo' }))
-    fireEvent.change(screen.getByRole('slider', { name: 'Left / right' }), { target: { value: '0.4' } })
-    fireEvent.change(screen.getByRole('slider', { name: 'Up / down' }), { target: { value: '-0.2' } })
-    await ready()
-
-    await user.click(screen.getByRole('button', { name: /^One Polaroid/ }))
-    await ready()
-    expect(screen.queryByRole('button', { name: 'Photo 3' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Photo 1' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('slider', { name: 'Zoom' })).toHaveValue('1')
-    fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '1.4' } })
-    await user.click(screen.getByRole('button', { name: /^Four-frame print/ }))
-    await user.click(screen.getByRole('button', { name: 'Photo 3' }))
-    await ready()
-
-    expect(screen.getByRole('slider', { name: 'Zoom' })).toHaveValue('2')
-    expect(screen.getByRole('slider', { name: 'Left / right' })).toHaveValue('0.4')
-    expect(screen.getByRole('slider', { name: 'Up / down' })).toHaveValue('-0.2')
-    expect(drawnPhotos()[2]?.crop).toEqual({ zoom: 2, positionX: 0.4, positionY: -0.2, rotation: 90 })
-    expect(drawnPhotos()[0]?.crop.zoom).toBe(1.4)
-    await user.click(screen.getByRole('button', { name: /^Classic strip/ }))
-    await ready()
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(photos)
-    expect(drawnPhotos()[2]?.crop.rotation).toBe(90)
-    photos.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
-    expect(engine.load).toHaveBeenCalledTimes(4)
+    await chooseFromRoll(user, [file('one.jpg'), file('two.jpg')])
+    expect(await screen.findByText('Add 2 more photos')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Save to phone/ })).toBeDisabled()
+    expect(screen.getByRole('tab', { name: 'Photos' })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('retakes only the selected photograph and resets only that photograph’s crop', async () => {
+  it('takes one photo for a Polaroid and four poses for a strip', async () => {
     const { user } = setup()
-    const { photos } = await fillFour(user)
-    fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '1.3' } })
-    await user.click(screen.getByRole('button', { name: 'Photo 2' }))
-    fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '2' } })
-    fireEvent.change(screen.getByRole('slider', { name: 'Left / right' }), { target: { value: '0.6' } })
-    fireEvent.change(screen.getByRole('slider', { name: 'Up / down' }), { target: { value: '-0.4' } })
-    const replacement = queuePhotos(1)[0]
-    await user.click(screen.getByRole('button', { name: 'Retake photo' }))
-    expect(screen.getByRole('dialog', { name: 'Camera' })).toHaveAttribute('data-aspect-ratio', String(4 / 3))
-    await user.click(within(screen.getByRole('dialog', { name: 'Camera' })).getByRole('button', { name: 'Complete 1-photo camera session' }))
-    await ready()
+    await user.click(screen.getByRole('button', { name: /Photo strip/ }))
+    expect(engine.camera).toHaveBeenLastCalledWith(4, 756 / 567)
+    await user.click(screen.getByRole('button', { name: 'Complete 4-photo session' }))
+    await waitFor(() => expect(lastPhotos().filter(Boolean)).toHaveLength(4))
+    expect(lastSettings().layout).toBe('strip')
+  })
 
+  it('lets a guest whose camera fails choose a photo instead, in the same tap', async () => {
+    const { user } = setup()
+    const click = vi.spyOn(chooser(), 'click')
+    await user.click(screen.getByRole('button', { name: /Snap a Polaroid/ }))
+    expect(engine.camera).toHaveBeenLastCalledWith(1, 1)
+    await user.click(screen.getByRole('button', { name: 'Choose a photo instead' }))
     expect(screen.queryByRole('dialog', { name: 'Camera' })).not.toBeInTheDocument()
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual([photos[0], replacement, photos[2], photos[3]])
-    expect(drawnPhotos()[0]?.crop.zoom).toBe(1.3)
-    expect(drawnPhotos()[1]?.crop).toEqual(DEFAULT_PHOTO_CROP)
-    expect(screen.getByRole('button', { name: 'Photo 2' })).toHaveAttribute('aria-pressed', 'true')
-    expect(engine.load.mock.lastCall![0].name).toBe('camera-1.jpg')
-    expect(photos[1].dispose).toHaveBeenCalledOnce()
-    ;[photos[0], photos[2], photos[3]].forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
+    expect(click).toHaveBeenCalled()
   })
 
-  it.each([
-    { label: /^Classic strip/, aspectRatio: 4 / 3, count: 4 },
-    { label: /^Four-frame print/, aspectRatio: 1, count: 4 },
-    { label: /^One Polaroid/, aspectRatio: 1, count: 1 },
-  ])('uses the chosen photo-slot aspect $aspectRatio for $count camera poses and individual retakes', async ({ label, aspectRatio, count }) => {
+  it('offers to continue a saved draft and restores each photo to its slot', async () => {
+    engine.loadDraft.mockResolvedValue({ version: 1, savedAt: Date.now(), settings: { layout: 'single', frame: 'airmail', caption: 'Back again' }, slots: [{ file: file('saved.jpg'), crop: { zoom: 2, positionX: 0.4, positionY: 0, rotation: 90 } }, null, null, null] })
     const { user } = setup()
-    await fillFour(user)
-    await user.click(screen.getByRole('button', { name: label }))
-    await user.click(screen.getByRole('button', { name: count === 4 ? 'Start photo booth' : 'Take one photo' }))
-    expect(screen.getByRole('dialog', { name: 'Camera' })).toHaveAttribute('data-aspect-ratio', String(aspectRatio))
-    expect(screen.getByRole('button', { name: `Complete ${count}-photo camera session` })).toBeVisible()
-    await user.click(screen.getByRole('button', { name: 'Cancel camera session' }))
-    if (count === 4) await user.click(screen.getByRole('button', { name: 'Photo 3' }))
-    await user.click(screen.getByRole('button', { name: 'Retake photo' }))
-    expect(screen.getByRole('dialog', { name: 'Camera' })).toHaveAttribute('data-aspect-ratio', String(aspectRatio))
-    expect(screen.getByRole('button', { name: 'Complete 1-photo camera session' })).toBeVisible()
+    await user.click(await screen.findByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(lastSettings()).toMatchObject({ layout: 'single', frame: 'airmail', caption: 'Back again' }))
+    expect(lastPhotos()[0]?.crop).toMatchObject({ zoom: 2, positionX: 0.4, rotation: 90 })
+  })
+})
+
+describe('Wedding photo booth: studio', () => {
+  async function studio(config = policy()) {
+    const view = setup(config)
+    engine.load.mockImplementation(async () => photo(1200, 1600))
+    await chooseFromRoll(view.user, [file('portrait.jpg')])
+    await waitFor(() => expect(lastSettings().layout).toBe('single'))
+    return view
+  }
+
+  it('updates the live print for frame, look and words', async () => {
+    const { user } = await studio()
+    await user.click(screen.getByRole('tab', { name: 'Frame' }))
+    await user.click(screen.getByRole('radio', { name: 'Boarding pass' }))
+    await waitFor(() => expect(lastSettings().frame).toBe('boarding'))
+    await user.click(screen.getByRole('tab', { name: 'Look' }))
+    await user.click(screen.getByRole('radio', { name: 'Golden hour' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Light leak' }))
+    await waitFor(() => expect(lastSettings()).toMatchObject({ finish: 'golden', leak: true }))
+    await user.click(screen.getByRole('tab', { name: 'Words' }))
+    await user.type(screen.getByRole('textbox', { name: /A few words/ }), 'Table 12')
+    await user.click(screen.getByRole('radio', { name: 'Handwritten' }))
+    await user.click(screen.getByRole('radio', { name: 'Wax seal' }))
+    await waitFor(() => expect(lastSettings()).toMatchObject({ caption: 'Table 12', captionFont: 'hand', stamp: 'seal', celebration: 'solemnisation', serial: 'AN-7K2Q' }))
   })
 
-  it.each([
-    { orientation: 'portrait', width: 3000, height: 4000 },
-    { orientation: 'wide', width: 4000, height: 2250 },
-  ])('centers a $orientation photo from the guest’s camera when replacing an edited slot, preserving the other edits', async ({ width, height }) => {
-    const { user } = setup()
-    const { photos } = await fillFour(user)
-    fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '1.5' } })
-    fireEvent.change(screen.getByRole('slider', { name: 'Left / right' }), { target: { value: '-0.3' } })
-    await user.click(screen.getByRole('button', { name: 'Photo 2' }))
-    fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '2' } })
-    await user.click(screen.getByRole('button', { name: 'Rotate photo' }))
-    fireEvent.change(screen.getByRole('slider', { name: 'Left / right' }), { target: { value: '0.8' } })
-    fireEvent.change(screen.getByRole('slider', { name: 'Up / down' }), { target: { value: '-0.6' } })
-    const replacement = { ...goodPhoto(), width, height }
-    engine.load.mockResolvedValueOnce(replacement)
-    await user.click(screen.getByRole('button', { name: 'Replace photo' }))
-    await user.upload(chooser(), file('own-camera.jpg'))
-    await ready()
-
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual([photos[0], replacement, photos[2], photos[3]])
-    expect(drawnPhotos()[0]?.crop).toEqual({ ...DEFAULT_PHOTO_CROP, zoom: 1.5, positionX: -0.3 })
-    const entry = drawnPhotos()[1]!
-    expect(entry.crop).toEqual(DEFAULT_PHOTO_CROP)
-    const source = getPhotoGeometry(entry.photo.width, entry.photo.height, entry.crop, getBoothLayout('strip').photoRects[1]).sourceCrop
-    expect(source.x + source.width / 2).toBeCloseTo(width / 2)
-    expect(source.y + source.height / 2).toBeCloseTo(height / 2)
-    expect(photos[1].dispose).toHaveBeenCalledOnce()
-    ;[photos[0], photos[2], photos[3]].forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
+  it('applies a whole Couple’s pick in one tap', async () => {
+    const { user } = await studio()
+    await user.click(screen.getByRole('tab', { name: 'Frame' }))
+    await user.click(screen.getByRole('button', { name: 'After dark' }))
+    await waitFor(() => expect(lastSettings()).toMatchObject({ frame: 'midnight', finish: 'mono', captionFont: 'serif', stamp: 'seal' }))
+    expect(screen.getByRole('button', { name: 'After dark' })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('moves the crop with its photograph when reordering shots', async () => {
-    const { user } = setup()
-    const { photos } = await fillFour(user)
-    await user.click(screen.getByRole('button', { name: 'Photo 2' }))
-    fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '1.7' } })
-    fireEvent.change(screen.getByRole('slider', { name: 'Left / right' }), { target: { value: '0.2' } })
-    await user.click(screen.getByRole('button', { name: 'Move earlier' }))
-    await ready()
-
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual([photos[1], photos[0], photos[2], photos[3]])
-    expect(drawnPhotos()[0]?.crop).toMatchObject({ zoom: 1.7, positionX: 0.2 })
-    expect(drawnPhotos()[1]?.crop).toEqual(DEFAULT_PHOTO_CROP)
-    expect(screen.getByRole('button', { name: 'Photo 1' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'Move earlier' })).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'Move later' }))
-    await ready()
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(photos)
-    expect(drawnPhotos()[1]?.crop.zoom).toBe(1.7)
-    photos.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
-    expect(engine.load).toHaveBeenCalledTimes(4)
+  it('offers only frames that suit the layout', async () => {
+    const { user } = await studio()
+    await user.click(screen.getByRole('tab', { name: 'Frame' }))
+    expect(screen.queryByRole('radio', { name: '35 mm film' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: 'Layout' }))
+    await user.click(screen.getByRole('button', { name: /Photo strip/ }))
+    await user.click(screen.getByRole('tab', { name: 'Frame' }))
+    expect(screen.getByRole('radio', { name: '35 mm film' })).toBeInTheDocument()
   })
 
-  it('rejects invalid, oversized or overfull batches without decoding or replacing existing photographs', async () => {
-    const { user } = setup()
-    const { photos } = await fillFour(user)
-    const invalid = new File(['clip'], 'clip.mp4', { type: 'video/mp4' })
-    fireEvent.change(chooser(), { target: { files: [file('valid.jpg'), invalid] } })
-    expect(screen.getByRole('alert')).toHaveTextContent('Choose a JPG, PNG, WebP or HEIC photo.')
-    const oversized = file('large.jpg')
-    Object.defineProperty(oversized, 'size', { value: 26 * 1024 * 1024 })
-    fireEvent.change(chooser(), { target: { files: [oversized] } })
-    expect(screen.getByRole('alert')).toHaveTextContent('Choose a photo smaller than 25 MB.')
-    fireEvent.change(chooser(), { target: { files: Array.from({ length: 5 }, (_, index) => file(`${index}.jpg`)) } })
-    expect(screen.getByRole('alert')).toHaveTextContent('Choose up to four photos at a time')
-
-    expect(engine.load).toHaveBeenCalledTimes(4)
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(photos)
-    expect(screen.getByRole('button', { name: 'Save PNG' })).toBeEnabled()
-    photos.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
+  it('saves the finished print as a JPEG through the phone’s share sheet', async () => {
+    const { user } = await studio()
+    await user.click(screen.getByRole('button', { name: /Save to phone/ }))
+    await waitFor(() => expect(engine.save).toHaveBeenCalled())
+    const saved = engine.save.mock.calls[0][0] as File
+    expect(saved.type).toBe('image/jpeg')
+    expect(saved.name).toMatch(/^aleem-nurulain-single-.+\.jpg$/)
+    expect(await screen.findByText(/Saved\./)).toBeInTheDocument()
   })
 
-  it('disposes partially decoded replacements after a batch failure and keeps the complete previous set', async () => {
-    const { user } = setup()
-    const { photos } = await fillFour(user)
-    const partial = goodPhoto()
-    engine.load.mockResolvedValueOnce(partial).mockRejectedValueOnce(new Error('Bad image data'))
-    await user.upload(chooser(), [file('partial.jpg'), file('corrupt.jpg'), file('third.jpg'), file('fourth.jpg')])
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('This photo could not be opened')
-    expect(partial.dispose).toHaveBeenCalledOnce()
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(photos)
-    expect(screen.getByRole('button', { name: 'Save PNG' })).toBeEnabled()
-    photos.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
+  it('shows the print for a press-and-hold save when the phone cannot share files', async () => {
+    engine.save.mockResolvedValue('preview')
+    const { user } = await studio()
+    await user.click(screen.getByRole('button', { name: /Save to phone/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Save to phone' })
+    expect(within(dialog).getByText(/Press and hold the print/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('link', { name: 'Download instead' })).toHaveAttribute('href', 'blob:print')
   })
 
-  it('rejects a partial batch that would overwrite occupied frames but allows replacing the complete set', async () => {
-    const { user } = setup()
-    const original = queuePhotos(3)
-    await user.upload(chooser(), [file('first.jpg'), file('second.jpg'), file('third.jpg')])
-    await waitFor(() => expect(drawnPhotos().filter(Boolean)).toHaveLength(3))
-    await user.upload(chooser(), [file('extra-one.jpg'), file('extra-two.jpg')])
-
-    expect(screen.getByRole('alert')).toHaveTextContent('There are not enough empty frames')
-    expect(engine.load).toHaveBeenCalledTimes(3)
-    expect(drawnPhotos().map(entry => entry?.photo ?? null)).toEqual([...original, null])
-    original.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
-
-    const replacement = queuePhotos()
-    await user.upload(chooser(), Array.from({ length: 4 }, (_, index) => file(`full-replacement-${index}.jpg`)))
-    await ready()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(replacement)
-    original.forEach(photo => expect(photo.dispose).toHaveBeenCalledOnce())
-    replacement.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
+  it('keeps sending closed while uploads are closed, but saving open', async () => {
+    await studio(policy('solemnisation', false))
+    expect(screen.getByRole('button', { name: /Send to the wall/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Save to phone/ })).toBeEnabled()
+    expect(screen.getByText(/Sending is closed for this date/)).toBeInTheDocument()
   })
 
-  it('shows a failed preview beside the canvas and retries without losing the photos or selected frame', async () => {
-    const { user } = setup()
-    const { photos } = await fillFour(user)
-    engine.draw.mockRejectedValueOnce(new Error('Canvas unavailable'))
-    await user.click(screen.getByRole('button', { name: 'Love, airmail' }))
-    const preview = within(screen.getByRole('region', { name: 'Your photo booth preview' }))
-
-    expect(await preview.findByRole('alert')).toHaveTextContent('The preview could not be prepared')
-    expect(screen.queryByText('Developing your preview…')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Save PNG' })).toBeDisabled()
-    await user.click(preview.getByRole('button', { name: 'Try again' }))
-    await ready()
-
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(photos)
-    expect(drawnSettings().frame).toBe('airmail')
-    photos.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
-    expect(engine.export).not.toHaveBeenCalled()
-  })
-
-  it('disposes every stale batch decode without overwriting a newer complete selection', async () => {
-    const older = deferred<LoadedPhoto>()
-    const staleFirst = goodPhoto()
-    const staleSecond = goodPhoto()
-    engine.load.mockResolvedValueOnce(staleFirst).mockReturnValueOnce(older.promise)
-    const { unmount } = setup()
-    fireEvent.change(chooser(), { target: { files: [file('older-1.jpg'), file('older-2.jpg')] } })
-    await waitFor(() => expect(engine.load).toHaveBeenCalledTimes(2))
-    const latest = queuePhotos()
-    fireEvent.change(chooser(), { target: { files: Array.from({ length: 4 }, (_, index) => file(`newer-${index}.jpg`)) } })
-    await ready()
-    await act(async () => { older.resolve(staleSecond) })
-
-    expect(staleFirst.dispose).toHaveBeenCalledOnce()
-    expect(staleSecond.dispose).toHaveBeenCalledOnce()
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(latest)
-    latest.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
-    unmount()
-    latest.forEach(photo => expect(photo.dispose).toHaveBeenCalledOnce())
-  })
-
-  it('aborts the previous preview before disposing a replaced photo, and aborts again before unmount cleanup', async () => {
-    const { user, unmount } = setup()
-    const { photos } = await fillFour(user)
-    const previousSignal = engine.draw.mock.lastCall![3].signal as AbortSignal
-    photos[1].dispose.mockImplementation(() => { expect(previousSignal.aborted).toBe(true) })
-    await user.click(screen.getByRole('button', { name: 'Photo 2' }))
-    await user.click(screen.getByRole('button', { name: 'Replace photo' }))
-    const replacement = queuePhotos(1)[0]
-    await user.upload(chooser(), file('replacement.jpg'))
-    await ready()
-    expect(photos[1].dispose).toHaveBeenCalledOnce()
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual([photos[0], replacement, photos[2], photos[3]])
-
-    const currentSignal = engine.draw.mock.lastCall![3].signal as AbortSignal
-    const current = [photos[0], replacement, photos[2], photos[3]]
-    current.forEach(photo => photo.dispose.mockImplementation(() => { expect(currentSignal.aborted).toBe(true) }))
-    unmount()
-    current.forEach(photo => expect(photo.dispose).toHaveBeenCalledOnce())
-    expect(photos[1].dispose).toHaveBeenCalledOnce()
-  })
-
-  it.each(['Save PNG', 'Add to gallery'])('locks edits during %s and ignores a late export after leaving the page', async destination => {
-    const pending = deferred<Blob>()
-    engine.export.mockReturnValue(pending.promise)
-    const { user, unmount, container } = setup()
-    const { photos } = await fillFour(user)
-    await user.click(screen.getByRole('button', { name: destination }))
-
-    expect(screen.getByLabelText(/A little caption/)).toBeDisabled()
-    expect(screen.getByRole('slider', { name: 'Zoom' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Retake photo' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /^Four-frame print/ })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Add to gallery' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Start photo booth' })).toBeDisabled()
-    fireEvent.change(chooser(), { target: { files: [file('ignored.jpg')] } })
-    fireEvent.keyDown(container.querySelector('.studio-drag-surface')!, { key: 'ArrowRight' })
-    expect(engine.load).toHaveBeenCalledTimes(4)
-    expect(engine.pan).not.toHaveBeenCalled()
-    unmount()
-    photos.forEach(photo => expect(photo.dispose).toHaveBeenCalledOnce())
-    await act(async () => { pending.resolve(new Blob(['late'])) })
-
-    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled()
-    expect(URL.createObjectURL).not.toHaveBeenCalled()
-    expect(engine.uploads).not.toHaveBeenCalled()
-  })
-
-  it('accepts the four-shot camera result and preserves photographs, layout, details and crops across a language change', async () => {
-    const { user } = setup()
-    const photos = queuePhotos()
-    await user.click(screen.getByRole('button', { name: 'Start photo booth' }))
-    await user.click(screen.getByRole('button', { name: 'Complete 4-photo camera session' }))
-    await ready()
-    expect(screen.queryByRole('dialog', { name: 'Camera' })).not.toBeInTheDocument()
-    expect(engine.load.mock.calls.map(([input]) => input.name)).toEqual(['camera-1.jpg', 'camera-2.jpg', 'camera-3.jpg', 'camera-4.jpg'])
-    await user.type(screen.getByLabelText(/A little caption/), 'Forever')
-    await user.click(screen.getByRole('button', { name: /^Four-frame print/ }))
-    await user.click(screen.getByRole('button', { name: 'Above the clouds' }))
-    await user.click(screen.getByRole('button', { name: 'Photo 3' }))
-    fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '1.8' } })
-    await ready()
-    await user.click(screen.getByRole('button', { name: 'Tukar ke Bahasa Melayu' }))
-
-    expect(screen.getByLabelText(/Kapsyen ringkas/)).toHaveValue('Forever')
-    expect(screen.getByRole('button', { name: 'Simpan PNG' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: /^Cetakan empat foto/ })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'Di atas awan' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('slider', { name: 'Zum' })).toHaveValue('1.8')
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(photos)
-    expect(drawnSettings()).toMatchObject({ layout: 'grid', frame: 'clouds', caption: 'Forever' })
-    expect(engine.load).toHaveBeenCalledTimes(4)
-    photos.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
-  })
-
-  it.each<{ layout: BoothLayout; label: RegExp; index: number }>([
-    { layout: 'strip', label: /^Classic strip/, index: 2 },
-    { layout: 'grid', label: /^Four-frame print/, index: 3 },
-    { layout: 'single', label: /^One Polaroid/, index: 0 },
-  ])('pans only the focused photo using its $layout frame rectangle', async ({ layout, label, index }) => {
-    const { user, container } = setup()
-    const { photos } = await fillFour(user)
-    await user.click(screen.getByRole('button', { name: label }))
-    await ready()
-    const cropSurface = container.querySelectorAll<HTMLElement>('.studio-drag-surface')[index]
-    expect(cropSurface).toHaveAccessibleName(`Fine-tune the photo ${index + 1}`)
-    fireEvent.focus(cropSurface)
-    fireEvent.keyDown(cropSurface, { key: 'ArrowRight' })
-    await ready()
-
-    expect(engine.pan).toHaveBeenCalledWith(photos[index], DEFAULT_PHOTO_CROP, getBoothLayout(layout).photoRects[index], 35, 0)
-    expect(drawnPhotos()[index]?.crop).toMatchObject({ positionX: 0.2, positionY: -0.1 })
-    drawnPhotos().forEach((entry, photoIndex) => {
-      if (photoIndex !== index) expect(entry?.crop).toEqual(DEFAULT_PHOTO_CROP)
-    })
-  })
-
-  it('downloads the complete composed PNG without opening or submitting to the gallery', async () => {
-    const { user } = setup()
-    const { photos } = await fillFour(user)
-    await user.click(screen.getByRole('button', { name: 'Save PNG' }))
-
-    expect(await screen.findByText('Your keepsake is ready. Check your downloads.')).toBeInTheDocument()
-    expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledOnce()
-    expect(savedPhotos().map(entry => entry.photo)).toEqual(photos)
-    expect(engine.export.mock.lastCall![1]).toMatchObject({ layout: 'strip', frame: 'ivory' })
-    expect(engine.uploads).not.toHaveBeenCalled()
-    expect(screen.queryByRole('dialog', { name: 'Gallery upload' })).not.toBeInTheDocument()
-  })
-
-  it('requires one explicit date in both-day mode and never offers a combined print date', async () => {
-    const { user } = setup(policy('both'))
-    const photos = queuePhotos()
-    await user.upload(chooser(), Array.from({ length: 4 }, (_, index) => file(`both-days-${index}.jpg`)))
-    await screen.findByRole('button', { name: 'Photo 4' })
-    const date = screen.getByRole('combobox', { name: 'Wedding date' })
-
-    expect(date).toHaveValue('')
-    expect(within(date).getAllByRole('option').map(option => (option as HTMLOptionElement).value)).toEqual(['', 'solemnisation', 'reception'])
-    expect(screen.getByRole('button', { name: 'Save PNG' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Add to gallery' })).toBeDisabled()
-    expect(screen.getByText('Choose a date for your keepsake before saving.')).toBeVisible()
-    expect(engine.export).not.toHaveBeenCalled()
-    await user.selectOptions(date, 'reception')
-    await ready()
-    await user.click(screen.getByRole('button', { name: 'Save PNG' }))
-
-    expect(await screen.findByText('Your keepsake is ready. Check your downloads.')).toBeVisible()
-    expect(engine.export.mock.lastCall![1].celebration).toBe('reception')
-    expect(savedPhotos().map(entry => entry.photo)).toEqual(photos)
-    expect(engine.refresh).toHaveBeenCalledTimes(2)
-  })
-
-  it('shows only the active date in single-day mode and preserves a chosen date and all edits across visibility changes', async () => {
-    const { user, changeVisibility, container } = setup(policy('both'))
+  it('asks for the wedding date when both days are open', async () => {
+    const { user } = await studio(policy('both'))
+    expect(screen.getByRole('button', { name: /Save to phone/ })).toBeDisabled()
+    await user.click(screen.getByRole('tab', { name: 'Words' }))
     await user.selectOptions(screen.getByRole('combobox', { name: 'Wedding date' }), 'reception')
-    const { photos } = await fillFour(user)
-    await user.type(screen.getByLabelText(/A little caption/), 'Forever')
-    await user.click(screen.getByRole('button', { name: 'Photo 3' }))
-    fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '1.8' } })
-    changeVisibility(policy('solemnisation', 'revision-2'))
-    await ready()
-
-    expect(screen.queryByRole('combobox', { name: 'Wedding date' })).not.toBeInTheDocument()
-    expect(container.querySelector('.studio-intro .eyebrow')).toHaveTextContent('21 August 2027')
-    expect(container.querySelector('.studio-intro .eyebrow')).not.toHaveTextContent('22 August')
-    expect(drawnSettings().celebration).toBe('solemnisation')
-    expect(screen.getByLabelText(/A little caption/)).toHaveValue('Forever')
-    expect(screen.getByRole('slider', { name: 'Zoom' })).toHaveValue('1.8')
-    changeVisibility(policy('both', 'revision-3'))
-    await ready()
-
-    expect(screen.getByRole('combobox', { name: 'Wedding date' })).toHaveValue('solemnisation')
-    expect(drawnSettings().celebration).toBe('solemnisation')
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(photos)
-    expect(drawnPhotos()[2]?.crop.zoom).toBe(1.8)
-    photos.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByRole('button', { name: /Save to phone/ })).toBeEnabled())
+    expect(lastSettings().celebration).toBe('reception')
   })
 
-  it('preserves an automatically assigned 22 August date through temporary policy loss and a later both-day policy', async () => {
-    const { user, changeVisibility } = setup(policy('reception'))
-    const { photos } = await fillFour(user)
-    expect(drawnSettings().celebration).toBe('reception')
-    changeVisibility(null, 'loading')
-    expect(screen.getByRole('button', { name: 'Save PNG' })).toBeDisabled()
-    changeVisibility(policy('both', 'revision-2'))
-    await ready()
-
-    expect(screen.getByRole('combobox', { name: 'Wedding date' })).toHaveValue('reception')
-    expect(drawnSettings().celebration).toBe('reception')
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(photos)
-    photos.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
+  it('sends one finished print with its booth details and shows a receipt', async () => {
+    const { user } = await studio()
+    await user.click(screen.getByRole('button', { name: /Send to the wall/ }))
+    const sheet = await screen.findByRole('dialog', { name: /Send to the wedding wall/ })
+    await user.type(within(sheet).getByRole('textbox', { name: /Your name/ }), 'Auntie Mariam')
+    await user.click(within(sheet).getByRole('button', { name: 'Send my print' }))
+    expect(await within(sheet).findByText('Received with love.')).toBeInTheDocument()
+    const payload = engine.prepare.mock.calls[0][0] as PrepareUploadRequest
+    expect(payload.files).toHaveLength(1)
+    expect(payload.files[0]).toMatchObject({ mimeType: 'image/jpeg', mediaType: 'photo', width: 900, height: 2700 })
+    expect(payload).toMatchObject({ eventSlug: 'solemnisation', guestName: 'Auntie Mariam', print: { layout: 'single', frame: 'ivory', templateVersion: 2, boothToken: 'booth-token' } })
+    expect(JSON.parse(window.localStorage.getItem('an-my-prints') || '[]')).toEqual([expect.objectContaining({ mediaId: 'media-1', status: 'pending' })])
+    expect(window.localStorage.getItem('an-guest-name')).toBe('Auntie Mariam')
   })
 
-  it('waits for a fresh date policy before rendering and rejects a date that changed during the preflight', async () => {
-    const pending = deferred<PublicGalleryConfig>()
-    const { user, changeVisibility } = setup()
-    const { photos } = await fillFour(user)
-    await user.type(screen.getByLabelText(/A little caption/), 'Our keepsake')
-    await ready()
-    engine.refresh.mockReturnValueOnce(pending.promise)
-    await user.click(screen.getByRole('button', { name: 'Save PNG' }))
-    expect(engine.export).not.toHaveBeenCalled()
-    const changed = policy('reception', 'revision-2')
-    await act(async () => { changeVisibility(changed); pending.resolve(changed) })
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('The available wedding date changed')
-    expect(engine.export).not.toHaveBeenCalled()
-    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled()
-    expect(screen.getByLabelText(/A little caption/)).toHaveValue('Our keepsake')
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(photos)
-    photos.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
+  it('keeps the prepared upload and retries the transfer after a dropped connection', async () => {
+    const { UploadTransferError } = await import('../services/upload')
+    engine.transfer.mockRejectedValueOnce(new UploadTransferError('NETWORK_INTERRUPTED', 'lost')).mockResolvedValueOnce({ mediaId: 'media-1', status: 'pending' })
+    const { user } = await studio()
+    await user.click(screen.getByRole('button', { name: /Send to the wall/ }))
+    const sheet = await screen.findByRole('dialog', { name: /Send to the wedding wall/ })
+    await user.click(within(sheet).getByRole('button', { name: 'Send my print' }))
+    await user.click(await within(sheet).findByRole('button', { name: 'Try again' }))
+    expect(await within(sheet).findByText('Received with love.')).toBeInTheDocument()
+    expect(engine.prepare).toHaveBeenCalledTimes(1)
+    expect(engine.transfer.mock.calls[1][2]).toEqual({ refreshBeforeUpload: true })
   })
 
-  it.each(['preflight', 'postflight'])('keeps the entire draft and rejects the print when the %s date check fails', async phase => {
-    const { user, changeVisibility } = setup()
-    const { photos } = await fillFour(user)
-    await user.type(screen.getByLabelText(/A little caption/), 'Safe on this device')
-    fireEvent.change(screen.getByRole('slider', { name: 'Zoom' }), { target: { value: '1.6' } })
-    await ready()
-    if (phase === 'postflight') engine.refresh.mockResolvedValueOnce(policy())
-    engine.refresh.mockImplementationOnce(async () => { changeVisibility(null, 'error'); throw new Error('Offline') })
-    await user.click(screen.getByRole('button', { name: 'Save PNG' }))
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('Your photos and edits are safe')
-    expect(engine.export).toHaveBeenCalledTimes(phase === 'preflight' ? 0 : 1)
-    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled()
-    expect(engine.uploads).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Save PNG' })).toBeDisabled()
-    expect(screen.getByLabelText(/A little caption/)).toHaveValue('Safe on this device')
-    expect(screen.getByRole('slider', { name: 'Zoom' })).toHaveValue('1.6')
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(photos)
-    photos.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
-    changeVisibility(policy('solemnisation', 'revision-2'))
-    await user.click(screen.getByRole('button', { name: 'Try again' }))
-    await ready()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-  })
-
-  it.each([
-    { destination: 'Save PNG', nextMode: 'solemnisation' as const },
-    { destination: 'Add to gallery', nextMode: 'reception' as const },
-  ])('discards a finished $destination export when the policy revision changes during rendering', async ({ destination, nextMode }) => {
-    const pending = deferred<Blob>()
-    const { user, changeVisibility } = setup()
-    const { photos } = await fillFour(user)
-    engine.export.mockReturnValueOnce(pending.promise)
-    await user.click(screen.getByRole('button', { name: destination }))
-    expect(engine.export).toHaveBeenCalledOnce()
-    changeVisibility(policy(nextMode, 'revision-2'))
-    await act(async () => { pending.resolve(new Blob(['stale print'], { type: 'image/png' })) })
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('The available wedding date changed')
-    expect(engine.refresh).toHaveBeenCalledTimes(2)
-    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled()
-    expect(URL.createObjectURL).not.toHaveBeenCalled()
-    expect(engine.uploads).not.toHaveBeenCalled()
-    expect(drawnPhotos().map(entry => entry?.photo)).toEqual(photos)
-    photos.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
-  })
-
-  it('locks the gallery upload to the date burned into its PNG even if the editor date changes later', async () => {
-    const { user, changeVisibility } = setup(policy('both'))
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Wedding date' }), 'reception')
-    const { photos } = await fillFour(user)
-    await user.click(screen.getByRole('button', { name: 'Add to gallery' }))
-
-    expect(await screen.findByRole('dialog', { name: 'Gallery upload' })).toBeVisible()
-    expect(screen.getByTestId('locked-upload-date')).toHaveTextContent('reception')
-    expect(engine.export.mock.lastCall![1].celebration).toBe('reception')
-    changeVisibility(policy('solemnisation', 'revision-2'))
-    await waitFor(() => expect(drawnSettings().celebration).toBe('solemnisation'))
-
-    expect(screen.getByTestId('locked-upload-date')).toHaveTextContent('reception')
-    expect(engine.uploads.mock.lastCall![1]).toBe('reception')
-    expect(engine.export).toHaveBeenCalledOnce()
-    photos.forEach(photo => expect(photo.dispose).not.toHaveBeenCalled())
+  it('persists the draft while editing', async () => {
+    await studio()
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)) })
+    expect(engine.saveDraft).toHaveBeenCalledWith(expect.objectContaining({ slots: [expect.objectContaining({ file: expect.any(File) }), null, null, null] }))
   })
 })

@@ -1,3 +1,4 @@
+import type { PrintFrameId, PrintLayoutId } from '../../../shared/printTemplates'
 import type { AdminMedia, AdminMediaPage, AdminSession, AdminSettingsUpdate, AdminStats, EventSlug, GallerySettings, MediaStatus } from '../../../shared/contracts'
 import { applyGalleryVisibilityUpdate, DEFAULT_GALLERY_VISIBILITY, isGalleryDayMode, resolveGalleryVisibility } from '../../../shared/visibility'
 import type { Env } from '../env'
@@ -8,7 +9,7 @@ import { clientIp, rateLimit } from '../security/rateLimit'
 import { parseVisibilitySetting } from '../lib/galleryVisibility'
 
 type AdminMediaRow = {
-  id: string; event_slug: EventSlug; event_display_name: string; media_type: 'photo' | 'video'; mime_type: string; original_object_key: string; display_object_key: string | null; thumbnail_object_key: string | null; original_filename: string; guest_name: string | null; guest_message: string | null; status: MediaStatus; derivative_status: AdminMedia['derivativeStatus']; size_bytes: number; created_at: string
+  id: string; event_slug: EventSlug; event_display_name: string; media_type: 'photo' | 'video'; mime_type: string; original_object_key: string; display_object_key: string | null; thumbnail_object_key: string | null; original_filename: string; guest_name: string | null; guest_message: string | null; print_layout: PrintLayoutId | null; print_frame: PrintFrameId | null; status: MediaStatus; derivative_status: AdminMedia['derivativeStatus']; size_bytes: number; created_at: string
 }
 
 function validUuid(value: string) { return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value) }
@@ -85,6 +86,7 @@ function decodeCursor(value: string | null) {
 async function mapAdminMedia(env: Env, row: AdminMediaRow): Promise<AdminMedia> {
   return {
     id: row.id, eventSlug: row.event_slug, eventDisplayName: row.event_display_name, mediaType: row.media_type, mimeType: row.mime_type, originalFilename: row.original_filename, guestName: row.guest_name, guestMessage: row.guest_message, status: row.status, derivativeStatus: row.derivative_status, sizeBytes: row.size_bytes, createdAt: row.created_at,
+    print: row.print_layout && row.print_frame ? { layout: row.print_layout, frame: row.print_frame } : null,
     thumbnailUrl: row.thumbnail_object_key ? await signedGet(env, row.thumbnail_object_key, 600) : null,
     originalDownloadUrl: await signedGet(env, row.original_object_key, 300),
   }
@@ -107,7 +109,7 @@ export async function adminMediaRoute(request: Request, env: Env) {
   if (event) { clauses.push('e.slug=?'); bindings.push(event) }
   if (type) { clauses.push('m.media_type=?'); bindings.push(type) }
   if (cursor) { clauses.push('(m.created_at < ? OR (m.created_at = ? AND m.id < ?))'); bindings.push(cursor.createdAt,cursor.createdAt,cursor.id) }
-  const result = await env.DB.prepare(`SELECT m.id,m.media_type,m.mime_type,m.original_object_key,m.display_object_key,m.thumbnail_object_key,m.original_filename,m.guest_name,m.guest_message,m.status,m.derivative_status,m.size_bytes,m.created_at,e.slug AS event_slug,e.display_name AS event_display_name
+  const result = await env.DB.prepare(`SELECT m.id,m.media_type,m.mime_type,m.original_object_key,m.display_object_key,m.thumbnail_object_key,m.original_filename,m.guest_name,m.guest_message,m.print_layout,m.print_frame,m.status,m.derivative_status,m.size_bytes,m.created_at,e.slug AS event_slug,e.display_name AS event_display_name
     FROM media m JOIN events e ON e.id=m.event_id WHERE ${clauses.join(' AND ')} ORDER BY m.created_at DESC,m.id DESC LIMIT 31`).bind(...bindings).all<AdminMediaRow>()
   const rows = result.results.slice(0,30)
   const page: AdminMediaPage = { items: await Promise.all(rows.map((row) => mapAdminMedia(env,row))), nextCursor: result.results.length > 30 && rows.length ? encodeCursor(rows[rows.length-1]) : null }
@@ -157,7 +159,7 @@ async function readSettings(env: Env): Promise<GallerySettings> {
   const autoApproveValue = values.get('auto_approve_uploads')
   const uploadsEnabled = values.get('uploads_enabled') !== 'false'
   const visibility = resolveGalleryVisibility(parseVisibilitySetting(values.get('gallery_visibility')), Date.now(), settings.results.find((row) => row.key === 'gallery_visibility')?.updated_at)
-  return { visibility, uploadsEnabled, autoApproveUploads: autoApproveValue === 'true' || (autoApproveValue !== 'false' && env.AUTO_APPROVE_UPLOADS === 'true'), greetingsEnabled: values.get('greetings_enabled') !== 'false', liveWallSource: (values.get('live_wall_source') || 'all') as GallerySettings['liveWallSource'], events: events.results.map((row) => ({ id: row.id,slug: row.slug,name: 'Our Wedding',eventDate: row.event_date,displayName: row.display_name,uploadEnabled: uploadsEnabled })) }
+  return { visibility, uploadsEnabled, autoApproveUploads: autoApproveValue === 'true' || (autoApproveValue !== 'false' && env.AUTO_APPROVE_UPLOADS === 'true'), printOnlyUploads: values.get('print_only_uploads') === 'true', greetingsEnabled: values.get('greetings_enabled') !== 'false', liveWallSource: (values.get('live_wall_source') || 'all') as GallerySettings['liveWallSource'], events: events.results.map((row) => ({ id: row.id,slug: row.slug,name: 'Our Wedding',eventDate: row.event_date,displayName: row.display_name,uploadEnabled: uploadsEnabled })) }
 }
 
 export async function adminSettingsRoute(request: Request, env: Env) {
@@ -171,16 +173,17 @@ export async function adminUpdateSettingsRoute(request: Request, env: Env) {
   const admin = await requireAdmin(request, env)
   const payload = await parseJson<AdminSettingsUpdate>(request)
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)
-    || Object.keys(payload).some((key) => !['uploadsEnabled','autoApproveUploads','greetingsEnabled','liveWallSource','visibility'].includes(key))) {
+    || Object.keys(payload).some((key) => !['uploadsEnabled','autoApproveUploads','printOnlyUploads','greetingsEnabled','liveWallSource','visibility'].includes(key))) {
     throw new HttpError(400, 'INVALID_SETTINGS', 'Unknown gallery setting. Please refresh the admin page.')
   }
-  for (const key of ['uploadsEnabled','autoApproveUploads','greetingsEnabled'] as const) {
+  for (const key of ['uploadsEnabled','autoApproveUploads','printOnlyUploads','greetingsEnabled'] as const) {
     if (key in payload && typeof payload[key] !== 'boolean') throw new HttpError(400, 'INVALID_SETTINGS', 'Settings must use a valid enabled or disabled value.')
   }
   const statements: D1PreparedStatement[] = []
   const now = new Date().toISOString()
   if (typeof payload.uploadsEnabled === 'boolean') statements.push(env.DB.prepare("INSERT INTO settings(key,value,updated_at) VALUES('uploads_enabled',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(String(payload.uploadsEnabled),now))
   if (typeof payload.autoApproveUploads === 'boolean') statements.push(env.DB.prepare("INSERT INTO settings(key,value,updated_at) VALUES('auto_approve_uploads',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(String(payload.autoApproveUploads),now))
+  if (typeof payload.printOnlyUploads === 'boolean') statements.push(env.DB.prepare("INSERT INTO settings(key,value,updated_at) VALUES('print_only_uploads',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(String(payload.printOnlyUploads),now))
   if (typeof payload.greetingsEnabled === 'boolean') statements.push(env.DB.prepare("INSERT INTO settings(key,value,updated_at) VALUES('greetings_enabled',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(String(payload.greetingsEnabled),now))
   if ('liveWallSource' in payload) {
     if (!['all','solemnisation','reception'].includes(payload.liveWallSource || '')) throw new HttpError(400,'INVALID_LIVE_SOURCE','Unknown live wall source.')

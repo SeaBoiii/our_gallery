@@ -16,8 +16,9 @@ export function MemoryCard({ memory, onOpen, number = 1, view = 'journal' }: { m
   const height = memory.height && memory.height > 0 ? memory.height : 0
   const ratio = width && height ? `${width} / ${height}` : '4 / 3'
   const portrait = width && height ? width / height < 0.9 : false
-  // Justified rows: each print's flex share follows its proportions, clamped so panoramas and tall crops stay sensible.
-  const flexRatio = width && height ? Math.min(2, Math.max(0.62, width / height)) : 4 / 3
+  // Kept for skeleton sizing and older photos; booth prints always show at their own proportions.
+  const flexRatio = width && height ? Math.min(2, Math.max(0.3, width / height)) : 4 / 3
+  const print = memory.print ?? null
   const eventName = memory.event.slug === 'solemnisation' ? t.solemnisation : t.reception
   const [failedUrls, setFailedUrls] = useState<string[]>([])
   const thumbnail = memory.thumbnailUrl && !failedUrls.includes(absoluteUrl(memory.thumbnailUrl)) ? memory.thumbnailUrl : ''
@@ -34,7 +35,7 @@ export function MemoryCard({ memory, onOpen, number = 1, view = 'journal' }: { m
   const date = memory.event.slug === 'solemnisation' ? t.dayOne : t.dayTwo
   const owner = memory.guestName || t.guestMemory
   return (
-    <button className={`memory-card${portrait ? ' memory-card--portrait' : ''}${memory.mediaType === 'video' ? ' memory-card--video' : ''}`} style={{ '--ratio': flexRatio.toFixed(3) } as CSSProperties} type="button" onClick={onOpen} aria-label={`${t.open} ${t[memory.mediaType]} ${t.from} ${eventName}: ${owner}`}>
+    <button className={`memory-card${portrait ? ' memory-card--portrait' : ''}${memory.mediaType === 'video' ? ' memory-card--video' : ''}${print ? ` memory-card--print memory-card--${print.layout}` : ''}`} style={{ '--ratio': flexRatio.toFixed(3) } as CSSProperties} type="button" onClick={onOpen} aria-label={`${t.open} ${t[memory.mediaType]} ${t.from} ${eventName}: ${owner}`}>
       <span className="memory-mount">
       <span className="memory-frame" style={{ aspectRatio: ratio }}>
         {imageSource ? <img
@@ -51,7 +52,7 @@ export function MemoryCard({ memory, onOpen, number = 1, view = 'journal' }: { m
             setFailedUrls((current) => current.includes(failed) ? current : [...current, failed])
           }}
         /> : memory.mediaType === 'video' ? (
-          <span className="media-placeholder media-placeholder--video"><Play aria-hidden="true" /><small>{t.videoMemory}</small><span>{locale === 'en' ? 'Press play, relive the moment.' : 'Mainkan semula detik indah.'}</span></span>
+          <span className="media-placeholder media-placeholder--video"><Play aria-hidden="true" /><small>{t.videoMemory}</small><span>{t.videoPrompt}</span></span>
         ) : (
           <span className="media-placeholder"><ImageOff aria-hidden="true" /><small>{t.previewUnavailable}</small></span>
         )}

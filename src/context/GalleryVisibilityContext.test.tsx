@@ -31,13 +31,33 @@ describe('shared gallery visibility', () => {
     expect(screen.getByText('ready:solemnisation')).toBeInTheDocument()
   })
 
-  it('fails closed on a focus refresh error while keeping the page draft mounted', async () => {
-    api.getGalleryConfig.mockResolvedValueOnce(publicConfig()).mockRejectedValueOnce(new Error('offline'))
+  it('keeps a confirmed policy through a brief network drop, then fails closed when its lease ends', async () => {
+    api.getGalleryConfig.mockResolvedValueOnce(publicConfig({ mode: 'solemnisation' })).mockRejectedValue(new Error('offline'))
     mount(); await flush()
     fireEvent.change(screen.getByLabelText('Draft'), { target: { value: 'Keep this draft' } })
     fireEvent(window, new Event('focus')); await flush()
+    expect(screen.getByText('ready:solemnisation')).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_001) })
     expect(screen.getByText('error:neutral')).toBeInTheDocument()
     expect(screen.getByLabelText('Draft')).toHaveValue('Keep this draft')
+  })
+
+  it('retries quickly after a failed check and recovers without waiting for the next poll', async () => {
+    api.getGalleryConfig.mockResolvedValueOnce(publicConfig({ mode: 'solemnisation' }))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(publicConfig({ mode: 'reception' }))
+    mount(); await flush()
+    fireEvent(window, new Event('focus')); await flush()
+    expect(screen.getByText('ready:solemnisation')).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_001) })
+    expect(api.getGalleryConfig).toHaveBeenCalledTimes(3)
+    expect(screen.getByText('ready:reception')).toBeInTheDocument()
+  })
+
+  it('fails closed on an error when no policy has been confirmed yet', async () => {
+    api.getGalleryConfig.mockRejectedValue(new Error('offline'))
+    mount(); await flush()
+    expect(screen.getByText('error:neutral')).toBeInTheDocument()
   })
 
   it('never publishes an older request after a newer revision resolves', async () => {

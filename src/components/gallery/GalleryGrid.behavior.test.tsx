@@ -122,14 +122,14 @@ describe('gallery experience', () => {
     expect(document.querySelectorAll('.memory-card')).toHaveLength(0)
   })
 
-  it('offers Add Memory when the approved gallery is truly empty', async () => {
+  it('invites a first print when the approved gallery is truly empty', async () => {
     const onAddMemory = vi.fn()
     api.getGallery.mockResolvedValue({ items: [], nextCursor: null } satisfies GalleryPage)
     renderGallery(onAddMemory)
 
-    const heading = await screen.findByRole('heading', { name: 'Every story starts with a moment.' })
+    const heading = await screen.findByRole('heading', { name: 'Be the first print on the wall.' })
     expect(heading.closest('.gallery-state')).toHaveAttribute('role', 'status')
-    fireEvent.click(screen.getByRole('button', { name: 'Add a memory' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Make your Polaroid' }))
     expect(onAddMemory).toHaveBeenCalledOnce()
   })
 

@@ -1,46 +1,47 @@
+import { CAPTION_FONT_IDS, frameSupportsLayout, isPrintFrame, isPrintLayout, PAPER_TINT_IDS, PRINT_LAYOUTS, PRINT_LOOK_IDS, STAMP_IDS } from '../../../shared/printTemplates'
+import { derivativesFrom, type PreparedDerivative } from '../../utils/files'
+import { loadAsset, loadPrintFonts, type PrintAsset } from './assets'
+import { frameUnit, paintAperture, paintFinishingTouches, paintFrameBackground, paintFrameFooter, paintFrameOverlay, paintLightLeak, paletteFor, type FrameAssets, type FrameContext } from './frames'
+import { applyGrain, applyLook } from './looks'
+import { graphemes } from './text'
 import type { BoothLayout, BoothLayoutGeometry, BoothPhoto, BoothSettings, LoadedPhoto, PhotoCrop, PhotoGeometry, PhotoRect, PolaroidSettings } from './types'
 
-export const POLAROID_WIDTH = 1200
-export const POLAROID_HEIGHT = 1500
-export const PHOTO_RECT = Object.freeze({ x: 72, y: 72, width: 1056, height: 1056 })
+export { fitCaptionLines, graphemes } from './text'
+
+export const POLAROID_WIDTH = PRINT_LAYOUTS.single.width
+export const POLAROID_HEIGHT = PRINT_LAYOUTS.single.height
+export const PHOTO_RECT = Object.freeze({ ...PRINT_LAYOUTS.single.slots[0] })
 export const MAX_PHOTO_BYTES = 25 * 1024 * 1024
 // A four-photo replacement can briefly retain eight sources; bound retained rasters
 // while keeping enough source detail for 3× cropping in the strip and grid layouts.
 export const MAX_PHOTO_DIMENSION = 2400
 export const MAX_CAPTION_LENGTH = 60
+export const MAX_SIGNATURE_LENGTH = 32
+/** Gallery prints are JPEG: a four-frame print is about 0.5 MB instead of 3+ MB as PNG. */
+export const PRINT_JPEG_QUALITY = 0.92
 export const DEFAULT_POLAROID_SETTINGS: PolaroidSettings = {
   frame: 'ivory', caption: '', celebration: null, finish: 'original',
   zoom: 1, positionX: 0, positionY: 0, rotation: 0,
 }
 export const DEFAULT_PHOTO_CROP: PhotoCrop = { zoom: 1, positionX: 0, positionY: 0, rotation: 0 }
 export const DEFAULT_BOOTH_SETTINGS: BoothSettings = {
-  layout: 'strip', frame: 'ivory', caption: '', celebration: null, finish: 'original',
+  layout: 'strip', frame: 'ivory', paper: 'ivory', caption: '', captionFont: 'serif', signature: '', celebration: null,
+  finish: 'original', strength: 1, grain: false, leak: false, stamp: 'none', dateStamp: false, locale: 'en', serial: '',
 }
 
 export function getBoothLayout(layout: BoothLayout): BoothLayoutGeometry {
-  if (layout === 'single') return { width: POLAROID_WIDTH, height: POLAROID_HEIGHT, photoRects: [{ ...PHOTO_RECT }] }
-  if (layout === 'grid') return {
-    width: 1600, height: 1900,
-    photoRects: [{ x: 80, y: 80, width: 700, height: 700 }, { x: 820, y: 80, width: 700, height: 700 },
-      { x: 80, y: 820, width: 700, height: 700 }, { x: 820, y: 820, width: 700, height: 700 }],
-  }
-  return {
-    width: 900, height: 2700,
-    photoRects: [60, 651, 1242, 1833].map((y) => ({ x: 72, y, width: 756, height: 567 })),
-  }
+  const template = PRINT_LAYOUTS[isPrintLayout(layout) ? layout : 'strip']
+  return { width: template.width, height: template.height, photoRects: template.slots.map((slot) => ({ ...slot })) }
 }
 
-// Print palette sampled from the A&N monogram (see DESIGN_LANGUAGE.md).
-const INK = '#033a4e'
-const GOLD = '#c9a465'
-const PAPER = '#f8f3ea'
-const MONO_FONT = 'Consolas, "Liberation Mono", monospace'
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
+const finite = (value: number, fallback: number) => Number.isFinite(value) ? value : fallback
 const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'])
 const extensionTypes: Record<string, string> = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif',
 }
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
-const finite = (value: number, fallback: number) => Number.isFinite(value) ? value : fallback
+const oneOf = <T extends string>(values: readonly T[], value: unknown, fallback: T): T => (values as readonly unknown[]).includes(value) ? value as T : fallback
+const cleanText = (value: unknown, limit: number) => graphemes(String(value ?? '').replace(/\s+/gu, ' ').trim()).slice(0, limit).join('')
 
 export class PolaroidError extends Error {
   readonly code: 'format' | 'size' | 'decode' | 'canvas' | 'export' | 'incomplete' | 'date'
@@ -61,13 +62,27 @@ export function normalizePhotoCrop(crop: PhotoCrop): PhotoCrop {
   }
 }
 
-export function normalizeBoothSettings(settings: BoothSettings): BoothSettings {
+
+export function normalizeBoothSettings(settings: Partial<BoothSettings>): BoothSettings {
+  const layout = isPrintLayout(settings.layout) ? settings.layout : 'strip'
+  const requestedFrame = isPrintFrame(settings.frame) ? settings.frame : 'ivory'
+  const frame = frameSupportsLayout(requestedFrame, layout) ? requestedFrame : 'ivory'
   return {
-    layout: ['strip', 'grid', 'single'].includes(settings.layout) ? settings.layout : 'strip',
-    frame: ['ivory', 'airmail', 'clouds'].includes(settings.frame) ? settings.frame : 'ivory',
-    caption: Array.from(String(settings.caption ?? '').replace(/\s+/gu, ' ').trim()).slice(0, MAX_CAPTION_LENGTH).join(''),
+    layout,
+    frame,
+    paper: oneOf(PAPER_TINT_IDS, settings.paper, 'ivory'),
+    caption: cleanText(settings.caption, MAX_CAPTION_LENGTH),
+    captionFont: oneOf(CAPTION_FONT_IDS, settings.captionFont, 'serif'),
+    signature: cleanText(settings.signature, MAX_SIGNATURE_LENGTH),
     celebration: settings.celebration === 'solemnisation' || settings.celebration === 'reception' ? settings.celebration : null,
-    finish: ['original', 'warm', 'mono'].includes(settings.finish) ? settings.finish : 'original',
+    finish: oneOf(PRINT_LOOK_IDS, settings.finish, 'original'),
+    strength: clamp(finite(Number(settings.strength ?? 1), 1), 0, 1),
+    grain: settings.grain === true,
+    leak: settings.leak === true,
+    stamp: oneOf(STAMP_IDS, settings.stamp, 'none'),
+    dateStamp: settings.dateStamp === true,
+    locale: settings.locale === 'ms' ? 'ms' : 'en',
+    serial: typeof settings.serial === 'string' && /^[A-Z0-9-]{0,16}$/.test(settings.serial) ? settings.serial : '',
   }
 }
 
@@ -225,304 +240,129 @@ export async function loadPolaroidPhoto(file: File): Promise<LoadedPhoto> {
   return { source: canvas, width, height, dispose: () => { canvas.width = 0; canvas.height = 0 } }
 }
 
-/** Portable pixel treatment: Safari and Chromium export the same finish without CSS filters. */
-export function applyPhotoFinish(pixels: Uint8ClampedArray, finish: PolaroidSettings['finish']) {
-  if (finish === 'original') return
-  for (let index = 0; index < pixels.length; index += 4) {
-    const red = pixels[index]
-    const green = pixels[index + 1]
-    const blue = pixels[index + 2]
-    if (finish === 'mono') {
-      const light = red * 0.2126 + green * 0.7152 + blue * 0.0722
-      pixels[index] = light
-      pixels[index + 1] = light
-      pixels[index + 2] = light
-    } else {
-      const light = red * 0.2126 + green * 0.7152 + blue * 0.0722
-      pixels[index] = red * 0.88 + light * 0.12 + 9
-      pixels[index + 1] = green * 0.9 + light * 0.1 + 3
-      pixels[index + 2] = blue * 0.85 + light * 0.15 - 7
-    }
+/** Portable pixel treatment: Safari and Chromium export the same look without CSS filters. */
+export function applyPhotoFinish(pixels: Uint8ClampedArray, finish: PolaroidSettings['finish'], strength = 1) {
+  applyLook(pixels, finish, strength)
+}
+
+type SlotCacheEntry = { key: string; layer: HTMLCanvasElement }
+/** A slot's looked photo is reused while only the frame, caption or other slots change. */
+const slotCache = new WeakMap<LoadedPhoto, SlotCacheEntry>()
+
+function slotKey(crop: PhotoCrop, rect: PhotoRect, scale: number, settings: BoothSettings) {
+  return [crop.zoom, crop.positionX, crop.positionY, crop.rotation, rect.width, rect.height, scale.toFixed(3), settings.finish, settings.strength.toFixed(2), settings.grain].join('|')
+}
+
+function photoLayer(entry: BoothPhoto, rect: PhotoRect, scale: number, settings: BoothSettings, cache: boolean) {
+  const crop = normalizePhotoCrop(entry.crop)
+  const key = slotKey(crop, rect, scale, settings)
+  const cached = cache ? slotCache.get(entry.photo) : undefined
+  if (cached && cached.key === key) return { layer: cached.layer, owned: false }
+  const width = Math.max(1, Math.round(rect.width * scale))
+  const height = Math.max(1, Math.round(rect.height * scale))
+  const layer = makeCanvas(width, height)
+  const shaded = settings.finish !== 'original' || settings.grain
+  const context = contextFor(layer, shaded)
+  const geometry = getPhotoGeometry(entry.photo.width, entry.photo.height, crop, rect)
+  context.imageSmoothingEnabled = true
+  context.imageSmoothingQuality = 'high'
+  context.scale(scale, scale)
+  context.translate(rect.width / 2 + geometry.offsetX, rect.height / 2 + geometry.offsetY)
+  context.rotate(crop.rotation * Math.PI / 180)
+  context.drawImage(entry.photo.source, -geometry.imageDrawWidth / 2, -geometry.imageDrawHeight / 2, geometry.imageDrawWidth, geometry.imageDrawHeight)
+  if (shaded) {
+    const pixels = context.getImageData(0, 0, width, height)
+    applyLook(pixels.data, settings.finish, settings.strength)
+    if (settings.grain) applyGrain(pixels.data, 8, Math.round(rect.x + rect.y))
+    context.putImageData(pixels, 0, 0)
   }
+  if (!cache) return { layer, owned: true }
+  if (cached) { cached.layer.width = 0; cached.layer.height = 0 }
+  slotCache.set(entry.photo, { key, layer })
+  return { layer, owned: false }
 }
 
-const assetCache = new Map<string, Promise<HTMLImageElement | null>>()
-function loadAsset(path: '/monogram.png' | '/polaroid-clouds.png' | '/photobooth-strip-clouds.png') {
-  const cached = assetCache.get(path)
-  if (cached) return cached
-  const promise = new Promise<HTMLImageElement | null>((resolve) => {
-    const image = new Image()
-    const finish = (loaded: boolean) => {
-      window.clearTimeout(timer)
-      image.onload = null
-      image.onerror = null
-      if (!loaded) image.src = ''
-      resolve(loaded ? image : null)
-    }
-    const timer = window.setTimeout(() => finish(false), 4000)
-    image.onload = () => finish(image.naturalWidth > 0 && image.naturalHeight > 0)
-    image.onerror = () => finish(false)
-    // Only these fixed, same-origin decorative assets are requested. Local photos never leave the browser.
-    image.src = new URL(path, window.location.origin).href
-  })
-  assetCache.set(path, promise)
-  return promise
-}
-
-let fontPromise: Promise<string> | undefined
-function loadSerifFont() {
-  fontPromise ??= new Promise<string>((resolve) => {
-    const fallback = 'Georgia, "Times New Roman", serif'
-    if (!document.fonts?.load) { resolve(fallback); return }
-    const timer = window.setTimeout(() => resolve(fallback), 4000)
-    Promise.all([
-      document.fonts.load('400 48px "Instrument Serif"'),
-      document.fonts.load('italic 400 48px "Instrument Serif"'),
-    ]).then((fonts) => {
-      window.clearTimeout(timer)
-      resolve(fonts.every(face => face.length) ? '"Instrument Serif", Georgia, serif' : fallback)
-    }, () => { window.clearTimeout(timer); resolve(fallback) })
-  })
-  return fontPromise
-}
-
-/** Fits an entire caption into one or two balanced lines, including unbroken words. */
-export function fitCaptionLines(text: string, maxWidth: number, measure: (value: string) => number): string[] {
-  if (!text) return []
-  if (measure(text) <= maxWidth) return [text]
-  const letters = Array.from(text)
-  const candidates: { lines: string[]; score: number }[] = []
-  for (let index = 1; index < letters.length; index += 1) {
-    const first = letters.slice(0, index).join('').trim()
-    const second = letters.slice(index).join('').trim()
-    const firstWidth = measure(first)
-    const secondWidth = measure(second)
-    if (!first || !second || firstWidth > maxWidth || secondWidth > maxWidth) continue
-    const wordBoundary = letters[index - 1] === ' ' || letters[index] === ' '
-    candidates.push({ lines: [first, second], score: Math.abs(firstWidth - secondWidth) + (wordBoundary ? 0 : maxWidth) })
-  }
-  candidates.sort((first, second) => first.score - second.score)
-  return candidates[0]?.lines ?? []
-}
-
-function drawCover(context: CanvasRenderingContext2D, image: HTMLImageElement, x: number, y: number, width: number, height: number) {
-  const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight)
-  const sourceWidth = width / scale
-  const sourceHeight = height / scale
-  context.drawImage(image, (image.naturalWidth - sourceWidth) / 2, (image.naturalHeight - sourceHeight) / 2,
-    sourceWidth, sourceHeight, x, y, width, height)
-}
-
-function footerStart(layout: BoothLayoutGeometry) {
-  return Math.max(...layout.photoRects.map((rect) => rect.y + rect.height))
-}
-
-function drawFrame(context: CanvasRenderingContext2D, frame: BoothSettings['frame'], clouds: HTMLImageElement | null, layout: BoothLayoutGeometry) {
-  const { width, height } = layout
-  const unit = Math.min(1, width / POLAROID_WIDTH)
-  const footerTop = footerStart(layout)
-  context.fillStyle = PAPER
-  context.fillRect(0, 0, width, height)
-  if (frame === 'clouds' && clouds) {
-    drawCover(context, clouds, 0, 0, width, height)
-    // Keep the caption legible without covering the decorative outer margins.
-    const wash = context.createLinearGradient(0, footerTop, 0, height)
-    wash.addColorStop(0, '#f8f3ea20')
-    wash.addColorStop(0.45, '#f8f3eab8')
-    wash.addColorStop(1, '#f8f3ea70')
-    context.fillStyle = wash
-    context.fillRect(60 * unit, footerTop, width - 120 * unit, height - footerTop)
-  }
-  if (frame === 'airmail') {
-    context.save()
-    context.beginPath()
-    context.rect(18 * unit, 18 * unit, width - 36 * unit, height - 36 * unit)
-    context.rect(37 * unit, 37 * unit, width - 74 * unit, height - 74 * unit)
-    context.clip('evenodd')
-    context.lineWidth = 25 * unit
-    for (let index = -Math.ceil(height / (60 * unit)); index < Math.ceil(width / (60 * unit)); index += 1) {
-      context.strokeStyle = index % 2 === 0 ? INK : GOLD
-      context.beginPath()
-      context.moveTo(index * 60 * unit, 0)
-      context.lineTo(index * 60 * unit + height, height)
-      context.stroke()
-    }
-    context.restore()
-  }
-  context.strokeStyle = '#c9a46570'
-  context.lineWidth = 1
-  const inset = 48 * unit + 0.5
-  context.strokeRect(inset, inset, width - inset * 2, height - inset * 2)
-}
-
-function drawPhoto(context: CanvasRenderingContext2D, entry: BoothPhoto | null, finish: BoothSettings['finish'], rect: PhotoRect) {
-  const { x, y, width, height } = rect
+function drawSlot(context: CanvasRenderingContext2D, entry: BoothPhoto | null, rect: PhotoRect, scale: number, settings: BoothSettings, cache: boolean) {
   context.fillStyle = '#e9e5dd'
-  context.fillRect(x, y, width, height)
-  if (entry) {
-    const { photo } = entry
-    const crop = normalizePhotoCrop(entry.crop)
-    const layer = makeCanvas(width, height)
-    try {
-      const photoContext = contextFor(layer, finish !== 'original')
-      const geometry = getPhotoGeometry(photo.width, photo.height, crop, rect)
-      photoContext.imageSmoothingEnabled = true
-      photoContext.imageSmoothingQuality = 'high'
-      photoContext.translate(width / 2 + geometry.offsetX, height / 2 + geometry.offsetY)
-      photoContext.rotate(crop.rotation * Math.PI / 180)
-      photoContext.drawImage(photo.source, -geometry.imageDrawWidth / 2, -geometry.imageDrawHeight / 2,
-        geometry.imageDrawWidth, geometry.imageDrawHeight)
-      if (finish !== 'original') {
-        const pixels = photoContext.getImageData(0, 0, width, height)
-        applyPhotoFinish(pixels.data, finish)
-        photoContext.putImageData(pixels, 0, 0)
-      }
-      context.drawImage(layer, x, y)
-    } finally {
-      layer.width = 0
-      layer.height = 0
-    }
+  context.fillRect(rect.x, rect.y, rect.width, rect.height)
+  if (!entry) return
+  const { layer, owned } = photoLayer(entry, rect, scale, settings, cache)
+  try {
+    if (scale === 1) context.drawImage(layer, rect.x, rect.y)
+    else context.drawImage(layer, rect.x, rect.y, rect.width, rect.height)
+  } finally {
+    if (owned) { layer.width = 0; layer.height = 0 }
   }
-  context.strokeStyle = '#033a4e18'
-  context.lineWidth = 1
-  context.strokeRect(x + 0.5, y + 0.5, width - 1, height - 1)
 }
 
-function drawFooter(context: CanvasRenderingContext2D, settings: BoothSettings, monogram: HTMLImageElement | null, serif: string, layout: BoothLayoutGeometry) {
-  const center = layout.width / 2
-  const unit = Math.min(1, layout.width / POLAROID_WIDTH)
-  const top = footerStart(layout)
-  const footerHeight = layout.height - 64 * unit - top
-  const hasCaption = Boolean(settings.caption.trim())
-  context.textAlign = 'center'
-  context.textBaseline = 'alphabetic'
-  context.fillStyle = INK
-  const captionWidth = Math.round(layout.width * 0.82)
-  let captionSize = 48 * unit
-  let lines: string[] = []
-  while (captionSize >= 20 * unit) {
-    context.font = `400 ${captionSize}px ${serif}`
-    lines = fitCaptionLines(settings.caption, captionWidth, (text) => context.measureText(text).width)
-    if (lines.length || !settings.caption) break
-    captionSize -= 2 * unit
-  }
-  if (!lines.length && hasCaption) lines = [settings.caption]
-  // maxWidth remains a final guard for unusual font metrics or unsupported glyphs.
-  lines.forEach((line, index) => context.fillText(line, center, top + (lines.length === 1 ? 72 : 52 + index * 48) * unit, captionWidth))
-  if (!hasCaption) {
-    context.font = `400 ${18 * unit}px ${MONO_FONT}`
-    context.fillStyle = '#56646c'
-    context.fillText('OUR WEDDING', center, top + footerHeight * 0.13, layout.width * 0.6)
-  }
-  // The divider belongs above the names, even when the guest leaves no caption.
-  // A small folded plane makes the rule part of the invitation's flight language.
-  const divider = top + footerHeight * (hasCaption ? 0.43 : 0.23)
-  context.strokeStyle = GOLD
-  context.lineWidth = 1.5 * unit
-  context.beginPath()
-  context.moveTo(layout.width * 0.18, divider)
-  context.lineTo(center - 30 * unit, divider)
-  context.moveTo(center + 30 * unit, divider)
-  context.lineTo(layout.width * 0.82, divider)
-  context.stroke()
-  context.beginPath()
-  context.moveTo(center - 14 * unit, divider - 7 * unit)
-  context.lineTo(center + 15 * unit, divider - 11 * unit)
-  context.lineTo(center + 5 * unit, divider + 12 * unit)
-  context.lineTo(center - 1 * unit, divider + 3 * unit)
-  context.lineTo(center - 14 * unit, divider - 7 * unit)
-  context.moveTo(center - 1 * unit, divider + 3 * unit)
-  context.lineTo(center + 15 * unit, divider - 11 * unit)
-  context.stroke()
-  const nameSize = settings.layout === 'strip' ? (hasCaption ? 48 : 82) : (hasCaption ? 60 : 96)
-  const nameY = top + footerHeight * (hasCaption ? 0.66 : 0.60)
-  // Measure the three runs together so the italic gold ampersand never shifts
-  // the couple's names off centre. These are the RSVP invitation's exact fonts.
-  context.font = `400 ${nameSize}px ${serif}`
-  const firstWidth = context.measureText('Aleem').width
-  const lastWidth = context.measureText('Nurulain').width
-  context.font = `italic 400 ${nameSize * 0.72}px ${serif}`
-  const ampWidth = context.measureText('&').width
-  const gap = nameSize * 0.19
-  const start = center - (firstWidth + ampWidth + lastWidth + gap * 2) / 2
-  context.font = `400 ${nameSize}px ${serif}`
-  context.fillStyle = INK
-  context.fillText('Aleem', start + firstWidth / 2, nameY, firstWidth)
-  context.fillText('Nurulain', start + firstWidth + gap * 2 + ampWidth + lastWidth / 2, nameY, lastWidth)
-  context.font = `italic 400 ${nameSize * 0.72}px ${serif}`
-  context.fillStyle = '#a9834a'
-  context.fillText('&', start + firstWidth + gap + ampWidth / 2, nameY, ampWidth)
-  const labels = {
-    solemnisation: '21 AUGUST 2027',
-    reception: '22 AUGUST 2027',
-  }
-  context.font = `400 ${settings.layout === 'strip' ? 28 : 34}px ${MONO_FONT}`
-  context.fillStyle = INK
-  if (settings.celebration) context.fillText(labels[settings.celebration], center, top + footerHeight * 0.84, layout.width * 0.8)
-  context.font = `400 ${17 * unit}px ${MONO_FONT}`
-  context.fillStyle = '#56646c'
-  context.fillText('SINGAPORE  /  FOREVER', center, top + footerHeight * 0.98, layout.width * 0.6)
-  if (monogram) drawMonogramStamp(context, monogram, layout, {
-    left: layout.width * 0.035,
-    // A whitewashed watermark may sit faintly behind the date lines, but it stays in the
-    // left half and below the names' baseline (the names have no descenders), so it never covers them.
-    right: center - layout.width * 0.03,
-    top: nameY + 8 * unit,
-    bottom: layout.height - 12 * unit,
-  })
-}
-
-/** A large, whitewashed A&N tilted into the bottom-left corner, like a faded stamp on a printed ticket. */
-function drawMonogramStamp(context: CanvasRenderingContext2D, monogram: HTMLImageElement, layout: BoothLayoutGeometry, box: { left: number; right: number; top: number; bottom: number }) {
-  const unit = Math.min(1, layout.width / POLAROID_WIDTH)
-  const ratio = monogram.naturalWidth / monogram.naturalHeight
-  const tilt = -8 * Math.PI / 180
-  // Rotation widens the footprint, so fit the rotated bounds inside the free box.
-  const spreadWidth = ratio * Math.abs(Math.cos(tilt)) + Math.abs(Math.sin(tilt))
-  const spreadHeight = ratio * Math.abs(Math.sin(tilt)) + Math.abs(Math.cos(tilt))
-  const height = Math.max(0, Math.min((box.right - box.left) / spreadWidth, (box.bottom - box.top) / spreadHeight, 240 * unit))
-  if (height < 24 * unit) return
-  const width = height * ratio
-  context.save()
-  context.globalAlpha = 0.16
-  context.translate(box.left + height * spreadWidth / 2, box.bottom - height * spreadHeight / 2)
-  context.rotate(tilt)
-  context.drawImage(monogram, -width / 2, -height / 2, width, height)
-  context.restore()
+async function loadFrameAssets(settings: BoothSettings): Promise<FrameAssets> {
+  const optional = (enabled: boolean, path: PrintAsset) => enabled ? loadAsset(path) : Promise.resolve(null)
+  const { frame } = settings
+  const light = paletteFor(frame, settings.paper).tone === 'light'
+  const [monogram, cotton, clouds, cloudsCorner, orchid, jasmine, kraft, midnight, washiOne, washiTwo, seal, leak] = await Promise.all([
+    loadAsset('/monogram.png'),
+    optional(light && frame !== 'kraft', '/textures/cotton-paper-512.webp'),
+    optional(frame === 'clouds', settings.layout === 'strip' ? '/print-assets/clouds-strip.webp' : '/print-assets/clouds-single.webp'),
+    optional(frame === 'clouds', '/print-assets/clouds-corner.webp'),
+    optional(frame === 'orchid', '/print-assets/orchid-corner.webp'),
+    optional(frame === 'jasmine', '/print-assets/jasmine-corner.webp'),
+    optional(frame === 'kraft', '/print-assets/kraft-paper.webp'),
+    optional(frame === 'midnight', '/print-assets/midnight-paper.webp'),
+    optional(frame === 'kraft', '/print-assets/washi-1.webp'),
+    optional(frame === 'kraft', '/print-assets/washi-2.webp'),
+    optional(settings.stamp === 'seal', '/print-assets/wax-seal.webp'),
+    optional(settings.leak, '/print-assets/light-leak.webp'),
+  ])
+  return { monogram, cotton, clouds, cloudsCorner, orchid, jasmine, kraft, midnight, washi: [washiOne, washiTwo], seal, leak }
 }
 
 const renderVersions = new WeakMap<HTMLCanvasElement, number>()
+
+export type DrawOptions = {
+  signal?: AbortSignal
+  /** Preview resolution as a fraction of the print (0.25–1). Exports always use 1. */
+  scale?: number
+  /** Reuse each slot's processed photo between previews (default: for scaled previews). */
+  cacheSlots?: boolean
+}
 
 /** Preview and export share this renderer. Superseded/aborted draws never overwrite the canvas. */
 export async function drawPhotobooth(
   canvas: HTMLCanvasElement,
   photos: readonly (BoothPhoto | null)[],
-  settings: BoothSettings,
-  options: { signal?: AbortSignal } = {},
+  settings: Partial<BoothSettings>,
+  options: DrawOptions = {},
 ): Promise<void> {
   const version = (renderVersions.get(canvas) ?? 0) + 1
   renderVersions.set(canvas, version)
   const normalized = normalizeBoothSettings(settings)
   const layout = getBoothLayout(normalized.layout)
+  const scale = clamp(finite(options.scale ?? 1, 1), 0.25, 1)
   // Snapshot slot order/crops before awaiting assets; caller-owned settings stay mutable.
   const entries = layout.photoRects.map((_, index) => photos[index] ? { photo: photos[index].photo, crop: normalizePhotoCrop(photos[index].crop) } : null)
   const current = () => !options.signal?.aborted && renderVersions.get(canvas) === version
   if (!current()) return
-  const [monogram, serif, clouds] = await Promise.all([
-    loadAsset('/monogram.png'),
-    loadSerifFont(),
-    normalized.frame === 'clouds' ? loadAsset(normalized.layout === 'strip' ? '/photobooth-strip-clouds.png' : '/polaroid-clouds.png') : null,
-  ])
+  const [assets, fonts] = await Promise.all([loadFrameAssets(normalized), loadPrintFonts(normalized.captionFont)])
   if (!current()) return
-  const output = makeCanvas(layout.width, layout.height)
+  const width = Math.round(layout.width * scale)
+  const height = Math.round(layout.height * scale)
+  const output = makeCanvas(width, height)
   try {
-    const context = contextFor(output)
-    drawFrame(context, normalized.frame, clouds, layout)
-    layout.photoRects.forEach((rect, index) => drawPhoto(context, entries[index], normalized.finish, rect))
-    drawFooter(context, normalized, monogram, serif, layout)
+    const ctx = contextFor(output)
+    ctx.scale(scale, scale)
+    const fc: FrameContext = { ctx, layout, settings: normalized, fonts, assets, palette: paletteFor(normalized.frame, normalized.paper), unit: frameUnit(layout) }
+    paintFrameBackground(normalized.frame, fc)
+    layout.photoRects.forEach((rect, index) => {
+      drawSlot(ctx, entries[index], rect, scale, normalized, options.cacheSlots ?? scale < 1)
+      if (normalized.leak && assets.leak && entries[index]) paintLightLeak(ctx, assets.leak, rect, index)
+      paintAperture(ctx, rect, fc.palette, fc.unit)
+    })
+    paintFrameOverlay(normalized.frame, fc)
+    paintFrameFooter(normalized.frame, fc)
+    paintFinishingTouches(fc)
     if (!current()) return
-    canvas.width = layout.width
-    canvas.height = layout.height
+    canvas.width = width
+    canvas.height = height
     contextFor(canvas).drawImage(output, 0, 0)
   } finally {
     output.width = 0
@@ -530,7 +370,7 @@ export async function drawPhotobooth(
   }
 }
 
-export async function exportPhotobooth(photos: readonly (BoothPhoto | null)[], settings: BoothSettings): Promise<Blob> {
+async function renderForExport(photos: readonly (BoothPhoto | null)[], settings: Partial<BoothSettings>) {
   const normalized = normalizeBoothSettings(settings)
   const layout = getBoothLayout(normalized.layout)
   if (layout.photoRects.some((_, index) => !photos[index]?.photo)) {
@@ -538,25 +378,53 @@ export async function exportPhotobooth(photos: readonly (BoothPhoto | null)[], s
   }
   if (!normalized.celebration) throw new PolaroidError('date', 'Please choose a wedding date before saving your keepsake.')
   const canvas = makeCanvas(layout.width, layout.height)
+  await drawPhotobooth(canvas, photos, normalized)
+  return canvas
+}
+
+function encodePrint(canvas: HTMLCanvasElement) {
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob && blob.type === 'image/jpeg') resolve(blob)
+      else reject(new PolaroidError('export', 'The photo could not be saved. Please try again.'))
+    }, 'image/jpeg', PRINT_JPEG_QUALITY)
+  })
+}
+
+/** The finished print as a full-resolution JPEG. */
+export async function exportPhotobooth(photos: readonly (BoothPhoto | null)[], settings: Partial<BoothSettings>): Promise<Blob> {
+  let canvas: HTMLCanvasElement | undefined
   try {
-    await drawPhotobooth(canvas, photos, normalized)
-    return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((blob) => {
-        if (blob) resolve(blob)
-        else reject(new PolaroidError('export', 'The photo could not be saved. Please try again.'))
-      }, 'image/png')
-    })
+    canvas = await renderForExport(photos, settings)
+    return await encodePrint(canvas)
   } catch (error) {
     if (error instanceof PolaroidError) throw error
     throw new PolaroidError('export', 'The photo could not be saved. Please try again.')
   } finally {
-    canvas.width = 0
-    canvas.height = 0
+    if (canvas) { canvas.width = 0; canvas.height = 0 }
+  }
+}
+
+export type PrintBundle = { print: Blob; derivatives: PreparedDerivative[]; width: number; height: number }
+
+/** The print plus its gallery display and thumbnail copies, made from one render with no re-decode. */
+export async function exportPrintBundle(photos: readonly (BoothPhoto | null)[], settings: Partial<BoothSettings>): Promise<PrintBundle> {
+  let canvas: HTMLCanvasElement | undefined
+  try {
+    canvas = await renderForExport(photos, settings)
+    const print = await encodePrint(canvas)
+    const derivatives = await derivativesFrom(canvas)
+    return { print, derivatives, width: canvas.width, height: canvas.height }
+  } catch (error) {
+    if (error instanceof PolaroidError) throw error
+    throw new PolaroidError('export', 'The photo could not be saved. Please try again.')
+  } finally {
+    if (canvas) { canvas.width = 0; canvas.height = 0 }
   }
 }
 
 /** Compatibility wrappers keep the original single-photo API on the shared renderer. */
-export function drawPolaroid(canvas: HTMLCanvasElement, photo: LoadedPhoto | null, settings: PolaroidSettings, options: { signal?: AbortSignal } = {}) {
+export function drawPolaroid(canvas: HTMLCanvasElement, photo: LoadedPhoto | null, settings: PolaroidSettings, options: DrawOptions = {}) {
   return drawPhotobooth(canvas, [photo ? { photo, crop: normalizePhotoCrop(settings) } : null], { ...settings, layout: 'single' }, options)
 }
 

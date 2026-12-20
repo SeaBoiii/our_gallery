@@ -1,3 +1,5 @@
+import type { PrintFrameId, PrintLayoutId } from './printTemplates'
+
 export type Locale = 'en' | 'ms'
 export type EventSlug = 'solemnisation' | 'reception'
 export type GalleryDayMode = EventSlug | 'both'
@@ -26,6 +28,7 @@ export type PublicGalleryConfig = {
 export type AdminSettingsUpdate = {
   uploadsEnabled?: boolean
   autoApproveUploads?: boolean
+  printOnlyUploads?: boolean
   greetingsEnabled?: boolean
   liveWallSource?: 'all' | EventSlug
   visibility?: GalleryVisibilityUpdate
@@ -65,6 +68,8 @@ export type GalleryMedia = {
   guestName: string | null
   guestMessage: string | null
   createdAt: string
+  /** Present for booth prints, which the gallery and live wall show as the print itself. */
+  print?: { layout: PrintLayoutId; frame: PrintFrameId } | null
 }
 
 export type GalleryPage = {
@@ -83,10 +88,13 @@ export type GalleryDownloadResponse = {
   expiresInSeconds: number
 }
 
+/** Safari cannot encode WebP from a canvas, so derivatives may also be JPEG. */
+export type DerivativeMimeType = 'image/webp' | 'image/jpeg'
+
 export type UploadVariantIntent = {
   kind: 'display' | 'thumbnail'
   size: number
-  mimeType: 'image/webp'
+  mimeType: DerivativeMimeType
   width: number
   height: number
 }
@@ -104,6 +112,14 @@ export type UploadFileIntent = {
   variants: UploadVariantIntent[]
 }
 
+/** Identifies a finished booth print. Required for guest uploads once prints-only mode is on. */
+export type PrintUploadMeta = {
+  layout: PrintLayoutId
+  frame: PrintFrameId
+  templateVersion: number
+  boothToken: string
+}
+
 export type PrepareUploadRequest = {
   requestId: string
   eventSlug: EventSlug
@@ -111,6 +127,21 @@ export type PrepareUploadRequest = {
   guestMessage?: string
   turnstileToken: string
   files: UploadFileIntent[]
+  print?: PrintUploadMeta
+}
+
+/** A short-lived, HMAC-signed proof that this browser session opened the photo booth. */
+export type BoothSessionResponse = {
+  token: string
+  /** Printed small on the bottom margin, like a ticket number: `AN-7K2Q`. */
+  serial: string
+  expiresAt: string
+}
+
+/** What a guest may learn about their own upload (bound to their browser session). */
+export type UploadStatusResponse = {
+  mediaId: string
+  status: 'uploading' | 'pending' | 'approved' | 'not_shown'
 }
 
 export type SignedUploadTarget = {
@@ -186,6 +217,8 @@ export type AdminMedia = {
   createdAt: string
   thumbnailUrl: string | null
   originalDownloadUrl: string | null
+  /** Booth print details, shown as a pill so moderators know what they are approving. */
+  print?: { layout: PrintLayoutId; frame: PrintFrameId } | null
 }
 
 export type AdminMediaPage = { items: AdminMedia[]; nextCursor: string | null }
@@ -221,6 +254,8 @@ export type GallerySettings = {
   visibility: AdminGalleryVisibility
   uploadsEnabled: boolean
   autoApproveUploads: boolean
+  /** When on, guests can upload only finished booth prints (see shared/printTemplates.ts). */
+  printOnlyUploads: boolean
   greetingsEnabled?: boolean
   liveWallSource: 'all' | EventSlug
   events: GalleryEvent[]

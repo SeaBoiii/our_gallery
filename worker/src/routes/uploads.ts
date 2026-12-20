@@ -1,4 +1,4 @@
-import type { CompleteUploadRequest, EventSlug, PrepareUploadRequest, PreparedUpload, UploadRefreshResponse } from '../../../shared/contracts'
+import type { BoothSessionResponse, CompleteUploadRequest, EventSlug, PrepareUploadRequest, PreparedUpload, UploadRefreshResponse, UploadStatusResponse } from '../../../shared/contracts'
 import type { Env } from '../env'
 import { HttpError, json, parseJson, requireOrigin } from '../lib/http'
 import { signedPut } from '../r2/signing'
@@ -7,8 +7,12 @@ import { clientIp, guestSession, rateLimit } from '../security/rateLimit'
 import { base64url, secureValueHash, textEncoder } from '../security/hash'
 import { verifyTurnstile } from '../security/turnstile'
 import { extensionForMime, validateUploadFile } from '../security/validation'
-import { finalizeUpload, type FinalizableUploadRow } from '../uploads/finalize'
+import { finalizeUpload, stagingKeys, type FinalizableUploadRow } from '../uploads/finalize'
 import { readGalleryPolicy } from '../lib/galleryVisibility'
+import { derivativeExtension, variantMime } from '../uploads/variants'
+import { printOnlyEnabled, validatePrintRequest } from '../lib/printPolicy'
+import { BOOTH_TOKEN_TTL_MS, signBoothToken, verifyBoothToken } from '../security/boothToken'
+import { PRINT_LAYOUTS } from '../../../shared/printTemplates'
 
 type EventRow = { id: string; slug: EventSlug; event_date: string; display_name: string; upload_enabled: number }
 type UploadRequestRow = { session_hash: string; intent_hash: string; status: 'preparing' | 'prepared'; expires_at: string }
@@ -26,6 +30,7 @@ type UploadRow = FinalizableUploadRow & {
   upload_expires_at: string
   last_put_expires_at: string
   created_at: string
+  print_layout: string | null
 }
 
 const MAX_UPLOAD_AUTHORIZATION_MS = 30 * 60 * 1000
@@ -39,6 +44,7 @@ async function intentHash(payload: PrepareUploadRequest) {
     eventSlug: payload.eventSlug,
     guestName: payload.guestName?.trim() || null,
     guestMessage: payload.guestMessage?.trim() || null,
+    print: payload.print ? { layout: payload.print.layout, frame: payload.print.frame, templateVersion: payload.print.templateVersion } : null,
     files: [...payload.files].sort((left, right) => left.clientId.localeCompare(right.clientId)).map((file) => ({
       ...file,
       variants: [...file.variants].sort((left, right) => left.kind.localeCompare(right.kind)),
@@ -52,8 +58,8 @@ async function signRow(env: Env, row: UploadRow, ttlSeconds: number): Promise<Pr
     clientId: row.client_id,
     mediaId: row.id,
     original: await signedPut(env, row.staging_original_object_key, row.mime_type, ttlSeconds, row.upload_expires_at),
-    display: row.staging_display_object_key ? await signedPut(env, row.staging_display_object_key, 'image/webp', ttlSeconds, row.upload_expires_at) : undefined,
-    thumbnail: row.staging_thumbnail_object_key ? await signedPut(env, row.staging_thumbnail_object_key, 'image/webp', ttlSeconds, row.upload_expires_at) : undefined,
+    display: row.staging_display_object_key ? await signedPut(env, row.staging_display_object_key, variantMime(row.staging_display_object_key), ttlSeconds, row.upload_expires_at) : undefined,
+    thumbnail: row.staging_thumbnail_object_key ? await signedPut(env, row.staging_thumbnail_object_key, variantMime(row.staging_thumbnail_object_key), ttlSeconds, row.upload_expires_at) : undefined,
   }
 }
 
@@ -98,9 +104,13 @@ export async function prepareUploadsRoute(request: Request, env: Env) {
   if (!Array.isArray(payload.files) || payload.files.length < 1 || payload.files.length > 20) throw new HttpError(400, 'INVALID_BATCH', 'Choose between 1 and 20 memories.')
   if ((payload.guestName?.length || 0) > 80 || (payload.guestMessage?.length || 0) > 280) throw new HttpError(400, 'DETAILS_TOO_LONG', 'The guest name or message is too long.')
   payload.files.forEach(validateUploadFile)
+  const printOnly = await printOnlyEnabled(env)
+  if (printOnly && !payload.print) throw new HttpError(422, 'NOT_A_BOOTH_PRINT', 'Please make your print in the photo booth, then send it from there.')
+  const print = payload.print ? validatePrintRequest(payload) : null
 
   const session = guestSession(request)
   const sessionHash = await secureValueHash(env, session)
+  const serial = print ? await verifyBoothToken(env, print.boothToken, sessionHash) : null
   const ip = clientIp(request)
   const declaredMib = Math.max(1, Math.ceil(payload.files.reduce((sum, file) => sum + file.size + file.variants.reduce((variantSum, variant) => variantSum + variant.size, 0), 0) / 1024 ** 2))
   await Promise.all([
@@ -110,6 +120,7 @@ export async function prepareUploadsRoute(request: Request, env: Env) {
     rateLimit(env, `session:${session}`, 'prepare_files', 80, 600, payload.files.length),
     rateLimit(env, `ip:${ip}`, 'prepare_mib', 1_048_576, 600, declaredMib),
     rateLimit(env, `session:${session}`, 'prepare_mib', 6_144, 600, declaredMib),
+    ...(serial ? [rateLimit(env, `booth:${serial}`, 'prints', 30, Math.ceil(BOOTH_TOKEN_TTL_MS / 1000))] : []),
   ])
 
   const [event, requestIntent] = await Promise.all([
@@ -172,27 +183,31 @@ export async function prepareUploadsRoute(request: Request, env: Env) {
     const originalKey = `originals/${event.event_date}/${id}/original.${extension}`
     const display = file.variants.find((variant) => variant.kind === 'display')
     const thumbnail = file.variants.find((variant) => variant.kind === 'thumbnail')
-    const stagingDisplayKey = display ? `${stagingBase}/display.webp` : null
-    const stagingThumbnailKey = thumbnail ? `${stagingBase}/thumbnail.webp` : null
-    const displayKey = display ? `display/${event.event_date}/${id}.webp` : null
-    const thumbnailKey = thumbnail ? `thumbnails/${event.event_date}/${id}.webp` : null
+    const displayExtension = display ? derivativeExtension(display.mimeType) : null
+    const thumbnailExtension = thumbnail ? derivativeExtension(thumbnail.mimeType) : null
+    const stagingDisplayKey = display ? `${stagingBase}/display.${displayExtension}` : null
+    const stagingThumbnailKey = thumbnail ? `${stagingBase}/thumbnail.${thumbnailExtension}` : null
+    const displayKey = display ? `display/${event.event_date}/${id}.${displayExtension}` : null
+    const thumbnailKey = thumbnail ? `thumbnails/${event.event_date}/${id}.${thumbnailExtension}` : null
     const row: UploadRow = {
       id, request_id: payload.requestId, client_id: file.clientId, event_id: event.id, event_date: event.event_date, event_slug: event.slug, media_type: file.mediaType, mime_type: file.mimeType,
       staging_original_object_key: stagingOriginalKey, staging_display_object_key: stagingDisplayKey, staging_thumbnail_object_key: stagingThumbnailKey,
       original_object_key: originalKey, display_object_key: displayKey, thumbnail_object_key: thumbnailKey, original_filename: file.filename, fingerprint: file.fingerprint, intent_hash: requestIntent,
       size_bytes: file.size, display_size_bytes: display?.size || 0, thumbnail_size_bytes: thumbnail?.size || 0, session_hash: sessionHash, status: 'uploading', derivative_status: file.mediaType === 'video' ? 'not_required' : file.variants.length ? 'pending' : 'unavailable',
-      upload_expires_at: authorizationExpiresAt, last_put_expires_at: lastPutExpiresAt, created_at: now.toISOString(),
+      upload_expires_at: authorizationExpiresAt, last_put_expires_at: lastPutExpiresAt, created_at: now.toISOString(), print_layout: print?.layout ?? null,
     }
     rows.push(row)
     statements.push(env.DB.prepare(`INSERT INTO media (
       id, request_id, client_id, event_id, media_type, mime_type, staging_original_object_key, staging_display_object_key, staging_thumbnail_object_key, original_object_key, display_object_key, thumbnail_object_key,
       original_filename, guest_name, guest_message, size_bytes, display_size_bytes, thumbnail_size_bytes, width, height, duration_seconds,
-      fingerprint, intent_hash, session_hash, status, derivative_status, last_put_expires_at, upload_expires_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?, ?, ?, ?)`)
+      fingerprint, intent_hash, session_hash, status, derivative_status, last_put_expires_at, upload_expires_at, created_at,
+      print_layout, print_frame, print_template_version, print_serial
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(id, payload.requestId, file.clientId, event.id, file.mediaType, file.mimeType, stagingOriginalKey, stagingDisplayKey, stagingThumbnailKey, originalKey, displayKey, thumbnailKey,
         file.filename, payload.guestName?.trim() || null, payload.guestMessage?.trim() || null, file.size, display?.size || 0, thumbnail?.size || 0,
-        display?.width || file.width || null, display?.height || file.height || null, file.durationSeconds || null, file.fingerprint, requestIntent, sessionHash,
-        row.derivative_status, lastPutExpiresAt, authorizationExpiresAt, now.toISOString()))
+        print ? PRINT_LAYOUTS[print.layout].width : display?.width || file.width || null, print ? PRINT_LAYOUTS[print.layout].height : display?.height || file.height || null, file.durationSeconds || null, file.fingerprint, requestIntent, sessionHash,
+        row.derivative_status, lastPutExpiresAt, authorizationExpiresAt, now.toISOString(),
+        print?.layout ?? null, print?.frame ?? null, print?.templateVersion ?? null, serial))
   }
   statements.push(env.DB.prepare("UPDATE upload_requests SET status = 'prepared', expires_at = ? WHERE id = ? AND status = 'preparing'").bind(authorizationExpiresAt, payload.requestId))
   await env.DB.batch(statements)
@@ -229,6 +244,13 @@ export async function completeUploadRoute(request: Request, env: Env, mediaId: s
 
   try {
     const result = await finalizeUpload(env, row)
+    if (!result.completed && result.invalid) {
+      await env.MEDIA.delete(stagingKeys(row)).catch(() => undefined)
+      await env.DB.prepare("UPDATE media SET status = 'expired', deleted_at = ? WHERE id = ? AND status = 'reconciling'").bind(new Date().toISOString(), row.id).run()
+      throw result.invalid === 'prints_only'
+        ? new HttpError(409, 'PRINTS_ONLY', 'Please make your print in the photo booth, then send it from there.')
+        : new HttpError(422, 'NOT_A_BOOTH_PRINT', 'This file is not a photo booth print. Please make your print in the photo booth, then send it from there.')
+    }
     if (!result.completed) {
       const retryable = Date.parse(row.upload_expires_at) > Date.now()
       if (retryable) await env.DB.prepare("UPDATE media SET status = 'uploading' WHERE id = ? AND status = 'reconciling'").bind(row.id).run()
@@ -244,8 +266,8 @@ export async function completeUploadRoute(request: Request, env: Env, mediaId: s
 async function discardInvalidRetryObjects(env: Env, row: UploadRow) {
   const expected = [
     [row.staging_original_object_key, row.size_bytes, row.mime_type],
-    [row.staging_display_object_key, row.display_size_bytes, 'image/webp'],
-    [row.staging_thumbnail_object_key, row.thumbnail_size_bytes, 'image/webp'],
+    [row.staging_display_object_key, row.display_size_bytes, row.staging_display_object_key ? variantMime(row.staging_display_object_key) : ''],
+    [row.staging_thumbnail_object_key, row.thumbnail_size_bytes, row.staging_thumbnail_object_key ? variantMime(row.staging_thumbnail_object_key) : ''],
   ] as const
   await Promise.all(expected.map(async ([key, size, mime]) => {
     if (!key || !await env.MEDIA.head(key)) return
@@ -258,6 +280,8 @@ export async function refreshUploadRoute(request: Request, env: Env, mediaId: st
   await parseJson<Record<string, never>>(request)
   const row = await getOwnedUpload(request, env, mediaId)
   if (row.status !== 'uploading') throw new HttpError(409, 'INVALID_UPLOAD_STATE', 'This upload no longer accepts new file data.')
+  // After the switch to prints-only, uploads started from the old photo picker cannot continue.
+  if (!row.print_layout && await printOnlyEnabled(env)) throw new HttpError(409, 'PRINTS_ONLY', 'Please make your print in the photo booth, then send it from there.')
   let authorizationRemaining = Math.floor((Date.parse(row.upload_expires_at) - Date.now()) / 1000)
   if (!Number.isFinite(authorizationRemaining) || authorizationRemaining < 15) throw new HttpError(409, 'UPLOAD_AUTHORIZATION_EXPIRED', 'This check-in has expired. Please begin again.')
   await rateLimit(env, `refresh:${row.session_hash}`, 'refresh', 40, 600)
@@ -271,8 +295,30 @@ export async function refreshUploadRoute(request: Request, env: Env, mediaId: st
   await env.DB.prepare("UPDATE media SET last_put_expires_at = ?, staging_purged_at = NULL WHERE id = ? AND status = 'uploading'").bind(lastPutExpiresAt, row.id).run()
   const response: UploadRefreshResponse = {
     original: await signedPut(env, row.staging_original_object_key, row.mime_type, ttl, row.upload_expires_at),
-    display: row.staging_display_object_key ? await signedPut(env, row.staging_display_object_key, 'image/webp', ttl, row.upload_expires_at) : undefined,
-    thumbnail: row.staging_thumbnail_object_key ? await signedPut(env, row.staging_thumbnail_object_key, 'image/webp', ttl, row.upload_expires_at) : undefined,
+    display: row.staging_display_object_key ? await signedPut(env, row.staging_display_object_key, variantMime(row.staging_display_object_key), ttl, row.upload_expires_at) : undefined,
+    thumbnail: row.staging_thumbnail_object_key ? await signedPut(env, row.staging_thumbnail_object_key, variantMime(row.staging_thumbnail_object_key), ttl, row.upload_expires_at) : undefined,
   }
   return json(request, env, response)
+}
+
+/** Opens a booth session: the token a print upload must carry, plus the print's serial number. */
+export async function boothSessionRoute(request: Request, env: Env) {
+  requireOrigin(request, env)
+  await parseJson<Record<string, never>>(request)
+  const session = guestSession(request)
+  await Promise.all([
+    rateLimit(env, `ip:${clientIp(request)}`, 'booth_session', 600, 600),
+    rateLimit(env, `session:${session}`, 'booth_session', 20, 600),
+  ])
+  const response: BoothSessionResponse = await signBoothToken(env, await secureValueHash(env, session))
+  return json(request, env, response, 201, { 'Cache-Control': 'no-store' })
+}
+
+/** A guest's own upload status, for "My prints". Only the browser session that sent it may ask. */
+export async function uploadStatusRoute(request: Request, env: Env, mediaId: string) {
+  requireOrigin(request, env)
+  const row = await getOwnedUpload(request, env, mediaId)
+  await rateLimit(env, `status:${row.session_hash}`, 'upload_status', 240, 600)
+  const status: UploadStatusResponse['status'] = row.status === 'approved' ? 'approved' : row.status === 'pending' ? 'pending' : ['uploading', 'reconciling'].includes(row.status) ? 'uploading' : 'not_shown'
+  return json(request, env, { mediaId: row.id, status } satisfies UploadStatusResponse, 200, { 'Cache-Control': 'no-store' })
 }

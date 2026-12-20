@@ -198,7 +198,7 @@ export function MemoryLightbox({ items, index, downloadsAvailable, onClose, onDo
         <p className="lightbox-flight"><span>{journal.label}</span>{copy[locale].brand}</p>
         <div className="lightbox-actions">
           {downloadsAvailable ? (
-            <button type="button" onClick={() => { void download().catch(() => undefined) }} disabled={downloadBusy} aria-label={t.download} aria-busy={downloadBusy} title={t.download}>
+            <button type="button" onClick={() => { void download().catch(() => undefined) }} disabled={downloadBusy} aria-label={item?.print ? t.downloadPrint : t.download} aria-busy={downloadBusy} title={item?.print ? t.downloadPrint : t.download}>
               {downloadBusy ? <LoaderCircle className="spin" aria-hidden="true" /> : <Download aria-hidden="true" />}
             </button>
           ) : null}

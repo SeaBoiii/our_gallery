@@ -12,6 +12,8 @@ const LivePage = lazy(() => import('./pages/LivePage'))
 const QrPage = lazy(() => import('./pages/QrPage'))
 const AdminPage = lazy(() => import('./pages/AdminPage'))
 const PolaroidPage = lazy(() => import('./pages/PolaroidPage'))
+// Development tools only; the production build drops this route and its code.
+const OgCardPage = import.meta.env.DEV ? lazy(() => import('./dev/OgCardPage')) : null
 
 function RouteLoading() {
   const { locale } = useLocale()
@@ -33,6 +35,7 @@ function RoutedContent() {
           <Route path="/live" element={<LivePage />} />
           <Route path="/qr" element={<QrPage />} />
           <Route path="/admin" element={<AdminPage />} />
+          {OgCardPage ? <Route path="/dev/og" element={<OgCardPage />} /> : null}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>

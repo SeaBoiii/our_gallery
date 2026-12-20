@@ -15,7 +15,7 @@ export function QRCodeCard({ compact = false }: { compact?: boolean }) {
     <section className={`qr-card${compact ? ' qr-card--compact' : ''}`} aria-label={t.aria}>
       <div className="qr-card-brand"><WeddingMonogram compact={compact} /><span><strong>Aleem & Nurulain</strong><small>{copy[locale].flightMemories}</small></span></div>
       <div className="qr-code-frame">
-        <QRCodeSVG value={PUBLIC_GALLERY_URL} size={compact ? 150 : 250} level="H" marginSize={1} bgColor="#fffdf8" fgColor="#052433" title={t.scanTitle} />
+        <QRCodeSVG value={PUBLIC_GALLERY_URL} size={compact ? 150 : 250} level="H" marginSize={4} bgColor="#fffdf8" fgColor="#052433" title={t.scanTitle} />
       </div>
       <p className="eyebrow">{t.scan}</p>
       <h2>{t.headingOne}<br /><em>{t.headingTwo}</em></h2>

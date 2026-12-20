@@ -33,3 +33,7 @@ worker/.dev.vars.*
 *.njsproj
 *.sln
 *.sw?
+
+# Generated artwork originals (large; see docs/IMAGE_ASSETS.md). Optimised copies live in public/print-assets/.
+assets-src/generated/
+assets-src/*.png

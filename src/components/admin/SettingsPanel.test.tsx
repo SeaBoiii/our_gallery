@@ -40,7 +40,16 @@ describe('gallery settings', () => {
     await waitFor(() => expect(api.updateAdminSettings).toHaveBeenLastCalledWith({ visibility: { control: 'manual', mode: 'reception' } }))
     await waitFor(() => expect(within(group).getByRole('button', { name: '21 August' })).toBeEnabled())
     expect(within(group).getByRole('button', { name: '22 August' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getAllByRole('checkbox')).toHaveLength(2)
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3)
+  })
+
+  it('switches prints-only mode on from the upload controls', async () => {
+    const settings = { visibility: resolveGalleryVisibility({ control: 'automatic', mode: 'solemnisation', lastSingleDay: 'solemnisation', overrideUntil: null }), uploadsEnabled: true, autoApproveUploads: false, printOnlyUploads: false, liveWallSource: 'all', events: [] }
+    api.getAdminSettings.mockResolvedValue(settings)
+    api.updateAdminSettings.mockResolvedValue({ ...settings, printOnlyUploads: true })
+    render(<TestVisibilityProvider><MemoryRouter><SettingsPanel /></MemoryRouter></TestVisibilityProvider>)
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Photo booth prints only/ }))
+    await waitFor(() => expect(api.updateAdminSettings).toHaveBeenLastCalledWith({ printOnlyUploads: true }))
   })
 
   it('resumes the automatic schedule and refreshes shared public policy after saving', async () => {

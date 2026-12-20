@@ -12,4 +12,15 @@ describe('worker file validation', () => {
   it('rejects an image over 25 MB', () => {
     expect(() => validateUploadFile({ ...base, size: 25 * 1024 * 1024 + 1 })).toThrowError(/25 MB/)
   })
+
+  it('rejects new video uploads', () => {
+    expect(() => validateUploadFile({ ...base, filename: 'clip.mp4', mimeType: 'video/mp4', mediaType: 'video' })).toThrowError(expect.objectContaining({ code: 'VIDEO_NOT_ACCEPTED' }))
+  })
+
+  it('accepts WebP or JPEG derivatives, because Safari cannot encode WebP from a canvas', () => {
+    const variant = { kind: 'display' as const, size: 100, width: 1800, height: 1200 }
+    expect(() => validateUploadFile({ ...base, variants: [{ ...variant, mimeType: 'image/webp' }] })).not.toThrow()
+    expect(() => validateUploadFile({ ...base, variants: [{ ...variant, mimeType: 'image/jpeg' }] })).not.toThrow()
+    expect(() => validateUploadFile({ ...base, variants: [{ ...variant, mimeType: 'image/png' as 'image/jpeg' }] })).toThrowError(expect.objectContaining({ code: 'INVALID_VARIANT' }))
+  })
 })

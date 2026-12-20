@@ -1,5 +1,5 @@
 import { MAX_FILES_PER_BATCH, MAX_IMAGE_SIZE } from '../config'
-import type { MediaType, UploadVariantIntent } from '../../shared/contracts'
+import type { DerivativeMimeType, MediaType, UploadVariantIntent } from '../../shared/contracts'
 
 const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'])
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'])
@@ -73,15 +73,9 @@ export async function fingerprintFile(file: File): Promise<string> {
   return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, '0')).join('')
 }
 
-async function decodeImage(file: File): Promise<ImageBitmap | HTMLImageElement> {
-  let source: Blob = file
-  const mimeType = getUploadMimeType(file)
-  if (mimeType === 'image/heic' || mimeType === 'image/heif') {
-    const { default: heic2any } = await import('heic2any')
-    const converted = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 })
-    source = Array.isArray(converted) ? converted[0] : converted
-  }
-  if ('createImageBitmap' in window) return createImageBitmap(source)
+async function decodeBlob(source: Blob): Promise<ImageBitmap | HTMLImageElement> {
+  // EXIF orientation is applied by the decoder, so portrait phone photos stay upright.
+  if ('createImageBitmap' in window) return createImageBitmap(source, { imageOrientation: 'from-image' })
   return new Promise((resolve, reject) => {
     const image = new Image()
     const url = URL.createObjectURL(source)
@@ -91,11 +85,37 @@ async function decodeImage(file: File): Promise<ImageBitmap | HTMLImageElement> 
   })
 }
 
-async function canvasToBlob(canvas: HTMLCanvasElement, quality: number) {
-  return new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Image conversion failed')), 'image/webp', quality))
+async function decodeImage(file: File): Promise<ImageBitmap | HTMLImageElement> {
+  const mimeType = getUploadMimeType(file)
+  const heic = mimeType === 'image/heic' || mimeType === 'image/heif'
+  try {
+    return await decodeBlob(file)
+  } catch (error) {
+    // Safari decodes HEIC natively; only other browsers need the 1.35 MB converter.
+    if (!heic) throw error
+  }
+  const { default: heic2any } = await import('heic2any')
+  const converted = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 })
+  return decodeBlob(Array.isArray(converted) ? converted[0] : converted)
 }
 
-async function resizeDecoded(decoded: ImageBitmap | HTMLImageElement, maxDimension: number, quality: number) {
+function toBlob(canvas: HTMLCanvasElement, type: string, quality: number) {
+  return new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Image conversion failed')), type, quality))
+}
+
+/**
+ * Encodes a derivative as WebP where the browser can, otherwise as JPEG. Safari silently
+ * returns PNG when asked for WebP, so the format is read from the result, never assumed.
+ */
+export async function encodeDerivative(canvas: HTMLCanvasElement, quality: number): Promise<{ blob: Blob; mimeType: DerivativeMimeType }> {
+  const webp = await toBlob(canvas, 'image/webp', quality)
+  if (webp.type === 'image/webp') return { blob: webp, mimeType: 'image/webp' }
+  const jpeg = await toBlob(canvas, 'image/jpeg', Math.min(0.92, quality + 0.06))
+  if (jpeg.type !== 'image/jpeg') throw new Error('Image conversion is unavailable in this browser')
+  return { blob: jpeg, mimeType: 'image/jpeg' }
+}
+
+async function resizeDecoded(decoded: CanvasImageSource & { width: number; height: number }, maxDimension: number, quality: number) {
   const sourceWidth = decoded.width
   const sourceHeight = decoded.height
   const scale = Math.min(1, maxDimension / Math.max(sourceWidth, sourceHeight))
@@ -104,23 +124,36 @@ async function resizeDecoded(decoded: ImageBitmap | HTMLImageElement, maxDimensi
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
-  const context = canvas.getContext('2d', { alpha: false })
-  if (!context) throw new Error('Image conversion is unavailable in this browser')
-  context.drawImage(decoded, 0, 0, width, height)
-  return { blob: await canvasToBlob(canvas, quality), width, height }
+  try {
+    const context = canvas.getContext('2d', { alpha: false })
+    if (!context) throw new Error('Image conversion is unavailable in this browser')
+    context.imageSmoothingQuality = 'high'
+    context.drawImage(decoded, 0, 0, width, height)
+    const { blob, mimeType } = await encodeDerivative(canvas, quality)
+    return { blob, mimeType, width, height }
+  } finally {
+    // iOS keeps a small total canvas budget; release each scratch canvas immediately.
+    canvas.width = 0
+    canvas.height = 0
+  }
 }
 
 export type PreparedDerivative = { kind: 'display' | 'thumbnail'; blob: Blob; intent: UploadVariantIntent }
 
+/** Display (1800 px) and thumbnail (480 px) copies from any decoded or drawn image. */
+export async function derivativesFrom(source: CanvasImageSource & { width: number; height: number }): Promise<PreparedDerivative[]> {
+  const display = await resizeDecoded(source, 1800, 0.84)
+  const thumbnail = await resizeDecoded(source, 480, 0.72)
+  return [
+    { kind: 'display', blob: display.blob, intent: { kind: 'display', size: display.blob.size, mimeType: display.mimeType, width: display.width, height: display.height } },
+    { kind: 'thumbnail', blob: thumbnail.blob, intent: { kind: 'thumbnail', size: thumbnail.blob.size, mimeType: thumbnail.mimeType, width: thumbnail.width, height: thumbnail.height } },
+  ]
+}
+
 export async function createImageDerivatives(file: File): Promise<PreparedDerivative[]> {
   const decoded = await decodeImage(file)
   try {
-    const display = await resizeDecoded(decoded, 1800, 0.84)
-    const thumbnail = await resizeDecoded(decoded, 480, 0.72)
-    return [
-      { kind: 'display', blob: display.blob, intent: { kind: 'display', size: display.blob.size, mimeType: 'image/webp', width: display.width, height: display.height } },
-      { kind: 'thumbnail', blob: thumbnail.blob, intent: { kind: 'thumbnail', size: thumbnail.blob.size, mimeType: 'image/webp', width: thumbnail.width, height: thumbnail.height } },
-    ]
+    return await derivativesFrom(decoded)
   } finally {
     if ('close' in decoded && typeof decoded.close === 'function') decoded.close()
   }

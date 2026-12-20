@@ -9,7 +9,32 @@ The frontend is static React + Vite on GitHub Pages. The API is a Cloudflare Wor
 
 The gallery shares Our Flight's design system: the monogram's own navy `#033A4E` and champagne `#D9B472`, Instrument Serif, IBM Plex Mono for flight data, and the system sans for reading (fonts and OFL licences in `public/fonts/`). The direction, tokens, craft floor and projector rules are documented in [`DESIGN_LANGUAGE.md`](DESIGN_LANGUAGE.md). The site is designed mobile first; `/live` is designed for 1080p and 4K projectors.
 
-**Photos only.** Guests share photographs, not video. Every guest picker accepts `image/*`, and `validateFile()` rejects video with a friendly message, including drag-and-drop and Files-app picks. The Worker is deliberately unchanged, so it still accepts the video MIME types if someone calls the API directly; admin moderation is the safeguard. The gallery viewer still plays any legacy video an admin approves, but the live wall shows photographs only.
+**Booth prints only.** Guests contribute finished prints from the photo booth at `/photobooth`: a classic 4-pose strip (900 × 2700), a four-frame print (1600 × 1900), a Polaroid (1200 × 1500) or a Wide Polaroid (1500 × 1260). Every way in on the home page leads to the booth; there is no general photo picker. Camera-roll photos can still be framed inside a print. The Worker rejects new video uploads; the gallery viewer still plays any legacy video an admin approved, and the live wall shows photographs and prints only.
+
+### The photo booth
+
+- **Start:** *Snap a Polaroid* (one shot), *Photo strip* (four poses) or *Choose from your photos* (one portrait photo becomes a Polaroid, one landscape photo a Wide Polaroid, two to four a strip).
+- **Studio:** the print stays pinned on screen while a tool tray below changes Photos, Layout, Frame, Look and Words. Drag to move a photo, pinch to zoom, double-tap to reset; arrow keys work too.
+- **Designs:** frames, layouts, looks, caption fonts and stamps are defined once in [`shared/printTemplates.ts`](shared/printTemplates.ts) and painted by [`src/features/polaroid/frames.ts`](src/features/polaroid/frames.ts). Ten frames (Ivory vows with five paper colours, Love airmail, Boarding pass, Songket, Midnight gold, 35 mm film for strips, Above the clouds, Orchid, Jasmine, Kraft & washi), six film looks built from tone curves with strength, grain and light leak, three caption styles (classic, handwritten Caveat, typewriter), a signature line, four stamps, a camera date stamp and *Couple's picks* presets.
+- **Fonts on prints** are loaded before drawing (Instrument Serif, IBM Plex Mono, Caveat), so every phone prints the same letters. Dates print in the guest's language (`21 AUGUST 2027 · SINGAPORE` / `21 OGOS 2027 · SINGAPURA`).
+- **Save to phone** opens the phone's share sheet (so iPhones can save to Photos) with a press-and-hold fallback; prints are JPEG at quality 0.92.
+- **Send to the wall** is one sheet: an optional name (remembered), a short visibility notice, Turnstile and one button. The caption travels with the print as its message. A receipt follows, and a *Your prints* ribbon above the gallery shows *Developing…* until approval and *On the wall* after.
+- **Drafts** (photo files, crops and settings) are kept in IndexedDB, so a reload or a swipe back does not lose a print.
+
+### Prints-only enforcement
+
+1. `POST /api/booth/session` issues a short-lived token, HMAC-signed with a key derived from `RATE_LIMIT_SECRET` and bound to the browser session, plus the print's serial number (`AN-7K2Q`, printed small on the print). Each token can send at most 30 prints.
+2. `POST /api/uploads/prepare` with `print: { layout, frame, templateVersion, boothToken }` accepts exactly one JPEG whose declared size equals its layout's size, with gallery copies of the same shape and a matching template version.
+3. Before anything is published, the Worker reads the JPEG's **real** pixel size from its header (a 64 KB range read, no decoding) in `finalizeUpload`, which both the completion route and the scheduled clean-up use. A file of the wrong size is refused for good (`NOT_A_BOOTH_PRINT`) and its staging copy deleted.
+4. Moderation stays on: auto-approve is off by default and the couple's team approves prints in `/admin`, which polls every 10 seconds. The live wall picks up new approvals every 10 seconds.
+
+This blocks everything except a deliberate forgery of a booth-sized JPEG from an open booth session, which moderation still catches. `GET /api/uploads/:id/status` lets a guest's own browser see whether its print is pending or approved.
+
+**Cutover:** apply migration `0005_prints.sql` and deploy the Worker (prints-only is off, so older clients keep working). Release the frontend. Wait 30 minutes for older upload authorisations to drain, then switch on *Photo booth prints only* in `/admin` settings. From then on, uploads started from old pages cannot be prepared, refreshed, completed or reconciled.
+
+### Artwork
+
+Source artwork lives in `assets-src/` (the large generated originals in `assets-src/generated/` are git-ignored). `npm run assets` writes optimised WebP files to `public/print-assets/`, cutting ornaments out with real transparency and splitting the washi tape into pieces. Prompts and provenance are in [`docs/IMAGE_ASSETS.md`](docs/IMAGE_ASSETS.md).
 
 `/` and `/gallery` show the photo journal. Media sharing has two input steps: choose files, then confirm the celebration and optional guest details.
 
@@ -48,8 +73,8 @@ Uploads never send large media bytes through Worker memory. The Worker validates
 ## What is included
 
 - Mobile-first guest flow with camera capture and multi-file selection.
-- Up to 20 photos per batch; 25 MB per image. (The Worker's 250 MB video limit remains server-side only; the guest interface accepts photos.)
-- JPEG, PNG, WebP, HEIC/HEIF, MP4, MOV, and WebM admission checks.
+- One finished print per send (JPEG, under 8 MB); photos framed in the booth may be up to 25 MB each. The Worker no longer accepts new video.
+- JPEG, PNG, WebP and HEIC/HEIF photos into the booth; display and thumbnail copies as WebP, or JPEG on Safari, which cannot encode WebP.
 - Original-preserving browser derivatives: ~1800 px WebP display and 480 px WebP thumbnail.
 - Per-file and overall upload progress, partial-failure recovery, and individual retry.
 - Shared Singapore-time day visibility with audited admin overrides; automatic access switches on 22 and 23 August 2027.
@@ -387,7 +412,7 @@ The test suite covers Singapore date selection, upload queue success/failure/ret
 - PUT authority is limited to an `uploading` row, rate-limited, and capped to a 30-minute total authorization window. Deleted or terminal rows cannot mint another PUT URL.
 - A new prepare operation atomically claims its request ID in D1 before Turnstile verification. Turnstile tokens remain single-use and no browser-controlled value is used as a Siteverify idempotency key.
 - Valid staged media is promoted to never-signed final keys with source/destination copy preconditions. Cron re-purges staging after URL expiry, and the one-day prefix lifecycle is a second safety net.
-- Claimed file size is checked before signing; authoritative size, content type, and file signature are checked after R2 receives the object. R2 cannot enforce the 25/250 MB browser declaration before ingest, so short URL lifetimes, Turnstile, and rate limits mitigate—but cannot entirely eliminate—oversized bearer-URL abuse.
+- Claimed file size is checked before signing; authoritative size, content type, and file signature are checked after R2 receives the object. R2 cannot enforce the declared size before ingest, so short URL lifetimes, Turnstile, and rate limits mitigate—but cannot entirely eliminate—oversized bearer-URL abuse.
 - Deleting, rejecting or hiding a memory blocks subsequent public API and media requests. Already viewed, buffered, saved or printed material cannot be recalled. Authenticated admin previews remain separate.
 - Admin cookies are host-only, HttpOnly, Secure, SameSite=Strict, HMAC-signed, D1-revocable, and sent only with credentialed API requests.
 - Mutating endpoints require the exact configured Origin; production never uses wildcard CORS.

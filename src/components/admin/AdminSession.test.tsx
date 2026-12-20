@@ -15,7 +15,7 @@ describe('admin session expiry', () => {
     api.adminLogin.mockResolvedValue({ authenticated: true })
     render(<MemoryRouter><AdminPage /></MemoryRouter>)
     expect(await screen.findByRole('heading', { name: 'Test dashboard' })).toBeInTheDocument()
-    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Overview', 'Moderation', 'Settings', 'Sign out'])
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Overview', 'Review', 'Settings', 'Sign out'])
     expect(screen.queryByRole('button', { name: /greetings|guestbook/i })).not.toBeInTheDocument()
     act(() => { window.dispatchEvent(new Event(api.ADMIN_SESSION_EXPIRED_EVENT)) })
     expect(await screen.findByRole('status')).toHaveTextContent('Your admin session has ended')

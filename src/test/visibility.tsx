@@ -15,5 +15,5 @@ export function publicConfig(overrides: Partial<PublicGalleryConfig> = {}): Publ
 }
 
 export function TestVisibilityProvider({ children, config = publicConfig(), status, refresh }: { children: ReactNode; config?: PublicGalleryConfig | null; status?: GalleryVisibilityContextValue['status']; refresh?: GalleryVisibilityContextValue['refresh'] }) {
-  return <GalleryVisibilityContext.Provider value={{ config, status: status ?? (config ? 'ready' : 'error'), refresh: refresh ?? (() => Promise.resolve(config ?? publicConfig())) }}>{children}</GalleryVisibilityContext.Provider>
+  return <GalleryVisibilityContext.Provider value={{ config, status: status ?? (config ? 'ready' : 'error'), stale: false, refresh: refresh ?? (() => Promise.resolve(config ?? publicConfig())) }}>{children}</GalleryVisibilityContext.Provider>
 }

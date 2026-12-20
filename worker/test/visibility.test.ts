@@ -169,6 +169,17 @@ describe('visibility APIs and protected media on real SQLite', () => {
     expect(get).not.toHaveBeenCalled()
   })
 
+  it('serves a JPEG derivative with a JPEG content type', async () => {
+    const media = seed('solemnisation')
+    const jpegKey = `display/${media.id}.jpg`
+    fixture.database.prepare('UPDATE media SET display_object_key=? WHERE id=?').run(jpegKey, media.id)
+    objects.set(jpegKey, bytes)
+    const response = await request(`/api/media/${media.id}/display`)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Content-Type')).toBe('image/jpeg')
+    expect((await request(`/api/media/${media.id}/thumbnail`)).headers.get('Content-Type')).toBe('image/webp')
+  })
+
   it.each([
     [null, 200, '0123456789', null],
     ['bytes=2-5', 206, '2345', 'bytes 2-5/10'],
@@ -183,7 +194,7 @@ describe('visibility APIs and protected media on real SQLite', () => {
     const response = await request(`/api/media/${media.id}/display`, { headers: range ? { Range: range } : {} })
     expect(response.status).toBe(status)
     expect(response.headers.get('Content-Range')).toBe(contentRange)
-    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+    expect(response.headers.get('Cache-Control')).toBe('private, no-cache')
     expect(response.headers.get('Content-Type')).toBe('video/mp4')
     expect(await response.text()).toBe(body)
     if (status === 416) expect(get).not.toHaveBeenCalled()
@@ -398,6 +409,21 @@ describe('visibility APIs and protected media on real SQLite', () => {
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ ok: false, error: { code: change === 'expiry' ? 'UPLOAD_AUTHORIZATION_EXPIRED' : 'INVALID_UPLOAD_STATE' } })
     expect(fixture.database.prepare('SELECT last_put_expires_at FROM media WHERE id=?').get(id)).toEqual({ last_put_expires_at: row.last_put_expires_at })
+  })
+})
+
+describe('print migration on real SQLite', () => {
+  it('adds print columns without touching existing media, and starts prints-only mode off', () => {
+    const fixture = sqliteEnv(4)
+    try {
+      fixture.database.exec(readFileSync(resolve('worker/seeds/development.sql'), 'utf8'))
+      const before = fixture.database.prepare('SELECT * FROM media ORDER BY id').all()
+      fixture.applyMigration('0005_prints.sql')
+      const after = fixture.database.prepare('SELECT * FROM media ORDER BY id').all() as Record<string, unknown>[]
+      expect(after.map(row => { const { print_layout: layout, print_frame: frame, print_template_version: version, print_serial: serial, ...rest } = row; expect([layout, frame, version, serial]).toEqual([null, null, null, null]); return rest })).toEqual(before)
+      expect(fixture.database.prepare("SELECT value FROM settings WHERE key='print_only_uploads'").get()).toEqual({ value: 'false' })
+      expect(() => fixture.database.prepare("UPDATE media SET print_layout='poster' WHERE id=(SELECT id FROM media LIMIT 1)").run()).toThrow()
+    } finally { fixture.close() }
   })
 })
 
