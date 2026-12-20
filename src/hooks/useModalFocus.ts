@@ -22,6 +22,9 @@ export function useModalFocus(ref: RefObject<HTMLElement | null>, active: boolea
     }
     const recoveryFocusTarget = () => root.querySelector<HTMLElement>('[data-modal-focus-recovery]') || root
     const frame = window.requestAnimationFrame(() => {
+      // Someone who has already tapped into the dialog keeps their place.
+      const active = document.activeElement
+      if (active instanceof Node && root.contains(active) && active !== root) return
       firstFocusTarget().focus()
     })
     let recoveryFrame: number | null = null
