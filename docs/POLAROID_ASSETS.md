@@ -1,6 +1,6 @@
 # Polaroid background asset
 
-- **Asset:** `public/polaroid-clouds.png` (served at `/polaroid-clouds.png`).
+- **Asset:** source `assets-src/frames/polaroid-clouds.png`; served as `/print-assets/clouds-single.webp` (made by `npm run assets`).
 - **Created:** 2026-09-23.
 - **Method:** one call to the built-in `image_gen.imagegen` tool in generation mode, without reference images. No CLI/API fallback.
 - **Model provenance:** the built-in tool does not expose a selectable or reported model version. No specific image-model version is asserted.

@@ -1,3 +1,4 @@
+import { variantMime } from '../uploads/variants'
 import type { Env } from '../env'
 import { readGalleryPolicy } from '../lib/galleryVisibility'
 import { getGalleryDownloadStatus } from '../lib/downloadAvailability'
@@ -69,9 +70,11 @@ export async function publicMediaRoute(request: Request, env: Env, mediaId: stri
   const metadata = await env.MEDIA.head(key)
   if (!metadata) throw notFound()
   const headers = corsHeaders(request, env)
-  headers.set('Cache-Control', 'private, no-store')
+  // Browsers may keep a copy but must revalidate every time; authorization above runs
+  // before any 304, so a hidden or revoked item never answers from cache.
+  headers.set('Cache-Control', 'private, no-cache')
   headers.set('X-Content-Type-Options', 'nosniff')
-  headers.set('Content-Type', variant === 'original' || (variant === 'display' && row.media_type === 'video') ? row.mime_type : 'image/webp')
+  headers.set('Content-Type', variant === 'original' || (variant === 'display' && row.media_type === 'video') ? row.mime_type : variantMime(key))
   headers.set('Accept-Ranges', 'bytes')
   headers.set('ETag', metadata.httpEtag)
   headers.set('Last-Modified', metadata.uploaded.toUTCString())

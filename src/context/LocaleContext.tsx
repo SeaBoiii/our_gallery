@@ -2,9 +2,15 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Locale } from '../i18n/copy'
 import { LocaleContext } from './locale-context'
 
+const LOCALE_KEY = 'an-gallery-locale'
+
+/** Private browsing and some in-app browsers block storage; the choice then lasts for the visit. */
 function initialLocale(): Locale {
-  const saved = window.localStorage.getItem('an-gallery-locale')
-  return saved === 'ms' ? 'ms' : 'en'
+  try {
+    return window.localStorage.getItem(LOCALE_KEY) === 'ms' ? 'ms' : 'en'
+  } catch {
+    return 'en'
+  }
 }
 
 export function LocaleProvider({ children }: { children: ReactNode }) {
@@ -16,7 +22,7 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
 
   const setLocale = (next: Locale) => {
     updateLocale(next)
-    window.localStorage.setItem('an-gallery-locale', next)
+    try { window.localStorage.setItem(LOCALE_KEY, next) } catch { /* keep the in-memory choice */ }
     document.documentElement.lang = next
   }
 

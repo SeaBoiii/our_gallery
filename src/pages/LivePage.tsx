@@ -12,6 +12,7 @@ import { useGalleryVisibility } from '../context/useGalleryVisibility'
 import { copy } from '../i18n/copy'
 import { WeddingMonogram } from '../components/WeddingMonogram'
 import { eventDateLabel, flightCode, galleryDateLabel } from '../utils/date'
+import '../styles/live.css'
 
 type Source = 'all' | EventSlug
 type QrSide = 'left' | 'right'
@@ -32,8 +33,8 @@ const currentSearch = () => window.location.search
 const reducedMotion = () => Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
 
 const wallCopy = {
-  en: { wedding: 'Our Wedding', wall: 'The live memory wall', pause: 'Pause slideshow', resume: 'Resume slideshow', paused: 'Slideshow paused', share: 'Scan to add your photos', forever: 'Forever', controls: 'Slideshow controls', fullscreenError: 'Fullscreen could not be opened. You can continue viewing here.', noAccount: 'No app or account needed.', boardingPass: 'Boarding pass', print: 'Memory', justLanded: 'Just landed', latest: 'Latest arrivals', landed: (count: string) => `${count} ${count === '1' ? 'memory has' : 'memories have'} landed` },
-  ms: { wedding: 'Perkahwinan Kami', wall: 'Paparan kenangan langsung', pause: 'Jeda tayangan', resume: 'Sambung tayangan', paused: 'Tayangan dijeda', share: 'Imbas untuk menambah foto anda', forever: 'Selamanya', controls: 'Kawalan tayangan', fullscreenError: 'Skrin penuh tidak dapat dibuka. Anda boleh terus menonton di sini.', noAccount: 'Tanpa aplikasi atau akaun.', boardingPass: 'Pas masuk', print: 'Kenangan', justLanded: 'Baru tiba', latest: 'Ketibaan terkini', landed: (count: string) => `${count} kenangan telah tiba` },
+  en: { wedding: 'Our Wedding', wall: 'The live memory wall', pause: 'Pause slideshow', resume: 'Resume slideshow', paused: 'Slideshow paused', share: 'Scan to make your Polaroid', forever: 'Forever', controls: 'Slideshow controls', fullscreenError: 'Fullscreen could not be opened. You can continue viewing here.', noAccount: 'No app or account needed.', boardingPass: 'Boarding pass', print: 'Memory', justLanded: 'Just landed', latest: 'Latest arrivals', unavailable: 'The gallery is temporarily unavailable.', caption: 'Memory caption', landed: (count: string) => `${count} ${count === '1' ? 'memory has' : 'memories have'} landed` },
+  ms: { wedding: 'Perkahwinan Kami', wall: 'Paparan kenangan langsung', pause: 'Jeda tayangan', resume: 'Sambung tayangan', paused: 'Tayangan dijeda', share: 'Imbas untuk membuat Polaroid anda', forever: 'Selamanya', controls: 'Kawalan tayangan', fullscreenError: 'Skrin penuh tidak dapat dibuka. Anda boleh terus menonton di sini.', noAccount: 'Tanpa aplikasi atau akaun.', boardingPass: 'Pas masuk', print: 'Kenangan', justLanded: 'Baru tiba', latest: 'Ketibaan terkini', unavailable: 'Galeri tidak tersedia buat sementara waktu.', caption: 'Kapsyen kenangan', landed: (count: string) => `${count} kenangan telah tiba` },
 }
 
 function LiveBrand({ config }: { config: PublicGalleryConfig | null }) {
@@ -156,7 +157,7 @@ function StandaloneLivePage() {
 function LivePageContent({ qrSide }: { qrSide: QrSide }) {
   const { config, status, refresh } = useGalleryVisibility()
   const { locale } = useLocale()
-  if (!config) return <main className="live-wall live-wall--waiting"><header className="live-header"><LiveBrand config={null} /><div className="live-controls"><LanguageToggle /></div></header><section className="live-empty" role={status === 'error' ? 'alert' : 'status'}><Plane aria-hidden="true" /><h2>{wallCopy[locale].wedding}</h2><p>{status === 'error' ? (locale === 'en' ? 'The gallery is temporarily unavailable.' : 'Galeri tidak tersedia buat sementara waktu.') : copy[locale].preparing}</p>{status === 'error' ? <button type="button" onClick={() => void refresh().catch(() => undefined)}><RefreshCw size={18} aria-hidden="true" />{copy[locale].tryAgain}</button> : null}</section></main>
+  if (!config) return <main className="live-wall live-wall--waiting"><header className="live-header"><LiveBrand config={null} /><div className="live-controls"><LanguageToggle /></div></header><section className="live-empty" role={status === 'error' ? 'alert' : 'status'}><Plane aria-hidden="true" /><h2>{wallCopy[locale].wedding}</h2><p>{status === 'error' ? wallCopy[locale].unavailable : copy[locale].preparing}</p>{status === 'error' ? <button type="button" onClick={() => void refresh().catch(() => undefined)}><RefreshCw size={18} aria-hidden="true" />{copy[locale].tryAgain}</button> : null}</section></main>
   return <ConfiguredLivePage key={`${config.mode}|${config.revision}`} config={config} qrSide={qrSide} />
 }
 
@@ -181,7 +182,9 @@ function ConfiguredLivePage({ config, qrSide }: { config: PublicGalleryConfig; q
   const arrivals = useRef<string[]>([])
   const sourceRef = useRef<Source>(source)
   const refreshSequence = useRef(0)
-  useEffect(() => () => { refreshSequence.current += 1 }, [])
+  /** Changes only when what the wall shows is replaced (source switch, lost connection), not on every poll. */
+  const wallEpoch = useRef(0)
+  useEffect(() => () => { refreshSequence.current += 1; wallEpoch.current += 1 }, [])
 
   const refresh = useCallback(async () => {
     const requestedSource = source
@@ -195,13 +198,15 @@ function ConfiguredLivePage({ config, qrSide }: { config: PublicGalleryConfig; q
       const fresh = known.current ? visible.filter(item => !known.current!.has(item.id)).map(item => item.id) : []
       arrivals.current = [...arrivals.current.filter(id => visibleIds.has(id)), ...fresh]
       known.current = visibleIds
-      setItems(visible)
+      // An unchanged list keeps its identity, so a refresh never restarts the current slide's timer.
+      setItems(previous => previous.length === visible.length && previous.every((item, index) => item.id === visible[index].id && item.displayUrl === visible[index].displayUrl) ? previous : visible)
       setHasMore(Boolean(page.nextCursor))
       setCurrent((previous) => visible.find((item) => item.id === previous?.id) || chooseNext(visible, recent.current) || null)
       setError(null)
     } catch {
       if (sequence !== refreshSequence.current || sourceRef.current !== requestedSource) return
       refreshSequence.current += 1
+      wallEpoch.current += 1
       setItems([])
       setCurrent(null)
       setError(t.reconnecting)
@@ -213,6 +218,7 @@ function ConfiguredLivePage({ config, qrSide }: { config: PublicGalleryConfig; q
     if (sourceRef.current === nextSource) return
     sourceRef.current = nextSource
     refreshSequence.current += 1
+    wallEpoch.current += 1
     recent.current = []
     known.current = null
     arrivals.current = []
@@ -225,7 +231,8 @@ function ConfiguredLivePage({ config, qrSide }: { config: PublicGalleryConfig; q
 
   useEffect(() => {
     const first = window.setTimeout(() => void refresh(), 0)
-    const timer = window.setInterval(() => void refresh(), 20_000)
+    // New approvals reach the wall within about 10 seconds.
+    const timer = window.setInterval(() => void refresh(), 10_000)
     return () => { window.clearTimeout(first); window.clearInterval(timer) }
   }, [refresh])
 
@@ -233,7 +240,7 @@ function ConfiguredLivePage({ config, qrSide }: { config: PublicGalleryConfig; q
     let active = true
     const sync = async () => {
       try { const live = await getLiveConfig(); if (active) selectSource(live.source) }
-      catch { if (active) { refreshSequence.current += 1; setItems([]); setCurrent(null); setError(t.reconnecting) } }
+      catch { if (active) { refreshSequence.current += 1; wallEpoch.current += 1; setItems([]); setCurrent(null); setError(t.reconnecting) } }
     }
     const first = window.setTimeout(() => void sync(), 0)
     const timer = window.setInterval(() => void sync(), 30_000)
@@ -243,11 +250,11 @@ function ConfiguredLivePage({ config, qrSide }: { config: PublicGalleryConfig; q
   useEffect(() => {
     if (paused || items.length < 2 || !current) return
     let cancelled = false
-    const sequence = refreshSequence.current
+    const epoch = wallEpoch.current
     const nextReady = findPreloadedNext(items, recent.current, current.id, arrivals.current)
     const timer = window.setTimeout(() => {
       void nextReady.then((next) => {
-        if (cancelled || !next || sequence !== refreshSequence.current) return
+        if (cancelled || !next || epoch !== wallEpoch.current) return
         const historySize = Math.min(8, Math.max(1, items.length - 1))
         recent.current = [...recent.current, current.id].slice(-historySize)
         const arrived = arrivals.current.includes(next.id)
@@ -316,15 +323,15 @@ function ConfiguredLivePage({ config, qrSide }: { config: PublicGalleryConfig; q
         {current ? (
           <section className="live-memory" key={current.id} aria-label={w.wall}>
             <div className="live-desk">
-              <div className="live-pile" aria-hidden="true">{pilePrints.map((item, index) => <span key={item.id} className={`live-pile-print live-pile-print--${index}`} style={{ viewTransitionName: printName(item.id) } as CSSProperties}><img src={item.thumbnailUrl || item.displayUrl} alt="" decoding="async" /></span>)}</div>
-              <figure className="live-media" style={{ viewTransitionName: printName(current.id) } as CSSProperties}>
+              <div className="live-pile" aria-hidden="true">{pilePrints.map((item, index) => <span key={item.id} className={`live-pile-print live-pile-print--${index}${item.print ? ' live-pile-print--is-print' : ''}`} style={{ viewTransitionName: printName(item.id) } as CSSProperties}><img src={item.thumbnailUrl || item.displayUrl} alt="" decoding="async" /></span>)}</div>
+              <figure className={`live-media${current.print ? ` live-media--print live-media--${current.print.layout}` : ''}`} style={{ viewTransitionName: printName(current.id) } as CSSProperties}>
                 <span className="live-tape" aria-hidden="true" />
                 <LivePhoto item={current} alt={current.guestMessage || `${t.memoryFrom} ${eventDateLabel(current.event.slug, locale)}`} />
-                <figcaption className="live-print-chin"><span>A <i>&amp;</i> N</span><span className="live-print-number">{w.print} N&ordm; {String(memoryNumber).padStart(3, '0')}</span></figcaption>
+                {current.print ? null : <figcaption className="live-print-chin"><span>A <i>&amp;</i> N</span><span className="live-print-number">{w.print} N&ordm; {String(memoryNumber).padStart(3, '0')}</span></figcaption>}
                 {landedId === current.id ? <span className="live-landed"><Plane size={18} aria-hidden="true" />{w.justLanded}</span> : null}
               </figure>
             </div>
-            <div className={`live-caption${longMessage ? ' live-caption--long' : ''}`} role="region" aria-label={locale === 'en' ? 'Memory caption' : 'Kapsyen kenangan'} tabIndex={0}>
+            <div className={`live-caption${longMessage ? ' live-caption--long' : ''}`} role="region" aria-label={wallCopy[locale].caption} tabIndex={0}>
               <span className="live-postmark" aria-hidden="true"><span>SINGAPORE</span><Plane size={20} strokeWidth={1.4} /><span>{eventDateLabel(current.event.slug, locale).toUpperCase()}</span></span>
               <p className="live-caption-flight">{flightCode(current.event.slug)}<i aria-hidden="true" />{eventDateLabel(current.event.slug, locale)}</p>
               {current.guestMessage ? <blockquote>&ldquo;{current.guestMessage}&rdquo;</blockquote> : <blockquote>{t.quoteOne}<br /><em>{t.quoteTwo}</em></blockquote>}

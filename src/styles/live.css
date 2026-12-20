@@ -132,3 +132,12 @@
   .live-media, .live-landed, .live-status i { animation: none; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none; }
 }
+
+/* Booth prints are shown as the prints themselves: no second Polaroid frame, whole and uncropped. */
+.live-media--print { padding: 0; background: transparent; box-shadow: none; }
+.live-media--print img { width: min(100cqw - 8 * var(--u), (100cqh - 7 * var(--u)) * var(--ar, .8)); object-fit: contain; box-shadow: 0 calc(3 * var(--u)) calc(8 * var(--u)) calc(-2 * var(--u)) #000d; }
+.live-media--strip { rotate: -2.4deg; }
+.live-tape { background: url('/print-assets/washi-1.webp') center / 100% 100% no-repeat; box-shadow: none; }
+.live-pile-print--is-print { width: auto; height: 62cqh; aspect-ratio: auto; padding: 0; background: transparent; }
+.live-pile-print--is-print img { width: auto; height: 100%; object-fit: contain; }
+.live-tape { height: calc(2.9 * var(--u)); }

@@ -7,6 +7,8 @@ import { ModerationPanel } from '../components/admin/ModerationPanel'
 import { SettingsPanel } from '../components/admin/SettingsPanel'
 import { WeddingMonogram } from '../components/WeddingMonogram'
 import { ADMIN_SESSION_EXPIRED_EVENT, adminLogout, getAdminSession } from '../services/api'
+import '../styles/admin.css'
+import '../styles/journal.css'
 
 type Tab = 'overview' | 'moderation' | 'settings'
 
@@ -47,7 +49,7 @@ export default function AdminPage() {
         <div className="admin-brand"><WeddingMonogram compact /><span><strong>Aleem & Nurulain</strong><small>Gallery control</small></span></div>
         <nav aria-label="Admin sections">
           <button type="button" aria-current={tab === 'overview' ? 'page' : undefined} onClick={() => setTab('overview')}><BarChart3 aria-hidden="true" />Overview</button>
-          <button type="button" aria-current={tab === 'moderation' ? 'page' : undefined} onClick={() => setTab('moderation')}><Images aria-hidden="true" />Moderation</button>
+          <button type="button" aria-current={tab === 'moderation' ? 'page' : undefined} onClick={() => setTab('moderation')}><Images aria-hidden="true" />Review</button>
           <button type="button" aria-current={tab === 'settings' ? 'page' : undefined} onClick={() => setTab('settings')}><Settings aria-hidden="true" />Settings</button>
         </nav>
         <div className="admin-sidebar-footer"><Link to="/" target="_blank" rel="noreferrer"><SquareArrowOutUpRight aria-hidden="true" />Public gallery</Link><button type="button" onClick={() => void logout()} disabled={logoutBusy} aria-busy={logoutBusy}>{logoutBusy ? <LoaderCircle className="spin" aria-hidden="true" /> : <LogOut aria-hidden="true" />}{logoutBusy ? 'Signing out…' : 'Sign out'}</button></div>

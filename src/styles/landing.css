@@ -18,7 +18,8 @@
 .header-link:hover { background: #efe6d680; }
 .language-toggle { display: inline-flex; min-width: 48px; min-height: 48px; align-items: center; justify-content: center; padding: 0 10px; border: 0; border-radius: 999px; color: var(--muted); background: transparent; font: 500 .8125rem var(--font-mono); letter-spacing: .08em; }
 .language-toggle:hover { color: var(--ink); background: #efe6d680; }
-.header-add { display: none; }
+.header-add { display: none; min-height: 44px; align-items: center; gap: 8px; margin-left: 4px; padding: 0 14px; border-radius: 999px; color: var(--paper); background: var(--navy); font-size: .875rem; font-weight: 600; text-decoration: none; white-space: nowrap; }
+.header-add .booth-glyph { --glyph-ink: var(--gold-soft); }
 
 /* Hero: the original invitation cover, an airy sky with a postmark, a paper plane and a flight path. */
 .hero { position: relative; isolation: isolate; margin: 12px 10px 0; overflow: hidden; border: 1px solid #d6d2c3; background: #e9ede8; text-align: center; }
@@ -34,7 +35,8 @@
 .hero-intro { max-width: 30ch; margin: auto; color: #4a5a62; font-size: 1rem; line-height: 1.6; }
 /* Actions: one primary, then the camera and the photo booth as equal pills. */
 .hero-actions { display: grid; gap: 10px; max-width: 420px; margin: 26px auto 0; }
-.hero-actions > .button-primary { min-height: 56px; font-size: 1rem; }
+.hero-actions > .button { min-height: 56px; font-size: 1rem; }
+.hero-actions > .button-secondary { border-color: #c9bba3b3; background: #fffdf8d9; }
 .hero-secondary { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .hero-secondary .button { min-height: 50px; padding-inline: 14px; border-color: #c9bba3b3; background: #fffdf8d9; }
 .hero-booth-strip { display: inline-grid; gap: 1.5px; width: 11px; padding: 1.5px; border: 1.5px solid var(--gold-deep); border-radius: 1.5px; }
@@ -84,7 +86,7 @@
 .site-footer a { display: inline-flex; width: fit-content; min-height: 48px; gap: 8px; align-items: center; color: var(--ink); font-size: .9375rem; }
 
 /* Phone action bar: replaces the floating button so nothing is covered. */
-.mobile-action-bar { position: fixed; z-index: 25; right: 0; bottom: 0; left: 0; display: grid; grid-template-columns: 1fr auto; gap: 10px; padding: 12px var(--gutter) calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid #ddd3c2b3; background: #fffdf8f0; box-shadow: 0 -12px 30px -18px #0a223040; transform: translateY(110%); visibility: hidden; transition: transform 320ms var(--ease-out), visibility 0s linear 320ms; }
+.mobile-action-bar { position: fixed; z-index: 25; right: 0; bottom: 0; left: 0; display: grid; grid-template-columns: 1fr; gap: 10px; padding: 12px var(--gutter) calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid #ddd3c2b3; background: #fffdf8f0; box-shadow: 0 -12px 30px -18px #0a223040; transform: translateY(110%); visibility: hidden; transition: transform 320ms var(--ease-out), visibility 0s linear 320ms; }
 .mobile-action-bar.is-visible { transform: none; visibility: visible; transition: transform 420ms var(--ease-out), visibility 0s; }
 .mobile-action-bar .button { min-height: 52px; }
 .mobile-action-booth { width: 56px; padding: 0; }
@@ -105,7 +107,7 @@
   .header-actions { gap: 8px; }
   .header-link span { display: inline; }
   .header-link { padding-inline: 16px; }
-  .header-add { display: inline-flex; min-height: 46px; align-items: center; gap: 8px; margin-left: 6px; padding: 0 20px; border: 0; border-radius: 999px; color: var(--paper); background: var(--navy); font-size: .9375rem; font-weight: 600; }
+  .header-add { display: inline-flex; min-height: 46px; padding: 0 20px; font-size: .9375rem; }
   .header-add svg { color: var(--gold-soft); }
   .header-add:hover { background: var(--navy-soft); }
   .hero { margin: 20px max(24px, calc((100% - 1400px) / 2)) 0; }
@@ -114,7 +116,7 @@
   .hero-copy { padding: 56px 24px 32px; }
   .hero-intro { max-width: 36ch; }
   .hero-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; max-width: none; }
-  .hero-actions > .button-primary { padding-inline: 28px; }
+  .hero-actions > .button { padding-inline: 28px; }
   .hero-secondary { display: flex; }
   .hero-secondary .button { padding-inline: 22px; }
   .hero-plane { width: clamp(170px, 21vw, 305px); top: 12px; right: 1.5%; }

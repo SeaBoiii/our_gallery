@@ -1,4 +1,5 @@
 import type { EventSlug, GalleryDownloadResponse, GalleryMedia, GalleryPage } from '../../../shared/contracts'
+import type { PrintFrameId, PrintLayoutId } from '../../../shared/printTemplates'
 import type { Env } from '../env'
 import { base64url, fromBase64url, textEncoder } from '../security/hash'
 import { getGalleryDownloadStatus } from '../lib/downloadAvailability'
@@ -19,6 +20,8 @@ export type MediaRow = {
   duration_seconds: number | null
   guest_name: string | null
   guest_message: string | null
+  print_layout: PrintLayoutId | null
+  print_frame: PrintFrameId | null
   created_at: string
   event_id: string
   event_slug: EventSlug
@@ -53,6 +56,7 @@ function mapMedia(request: Request, row: MediaRow, policy: GalleryPolicy): Galle
     guestName: row.guest_name,
     guestMessage: row.guest_message,
     createdAt: row.created_at,
+    print: row.print_layout && row.print_frame ? { layout: row.print_layout, frame: row.print_frame } : null,
   }
 }
 
@@ -72,7 +76,7 @@ export async function galleryRoute(request: Request, env: Env) {
   if (event) { clauses.push('e.slug = ?'); bindings.push(event) }
   if (type) { clauses.push('m.media_type = ?'); bindings.push(type) }
   if (cursor) { clauses.push('(m.created_at < ? OR (m.created_at = ? AND m.id < ?))'); bindings.push(cursor.createdAt, cursor.createdAt, cursor.id) }
-  const result = await env.DB.prepare(`SELECT m.id,m.media_type,m.mime_type,m.original_object_key,m.display_object_key,m.thumbnail_object_key,m.width,m.height,m.duration_seconds,m.guest_name,m.guest_message,m.created_at,
+  const result = await env.DB.prepare(`SELECT m.id,m.media_type,m.mime_type,m.original_object_key,m.display_object_key,m.thumbnail_object_key,m.width,m.height,m.duration_seconds,m.guest_name,m.guest_message,m.print_layout,m.print_frame,m.created_at,
     e.id AS event_id,e.slug AS event_slug,e.name AS event_name,e.event_date,e.display_name AS event_display_name,e.upload_enabled AS event_upload_enabled
     FROM media m JOIN events e ON e.id = m.event_id WHERE ${clauses.join(' AND ')} ORDER BY m.created_at DESC,m.id DESC LIMIT ?`)
     .bind(...bindings, limit + 1).all<MediaRow>()
@@ -89,7 +93,7 @@ export async function galleryRoute(request: Request, env: Env) {
 export async function findVisibleMedia(env: Env, mediaId: string, policy: GalleryPolicy) {
   if (!/^[0-9a-f-]{36}$/i.test(mediaId)) throw new HttpError(404, 'MEDIA_NOT_FOUND', 'This memory could not be found.')
   const visible = visibleMediaPredicate(policy)
-  const row = await env.DB.prepare(`SELECT m.id,m.media_type,m.mime_type,m.original_object_key,m.original_filename,m.display_object_key,m.thumbnail_object_key,m.width,m.height,m.duration_seconds,m.guest_name,m.guest_message,m.created_at,
+  const row = await env.DB.prepare(`SELECT m.id,m.media_type,m.mime_type,m.original_object_key,m.original_filename,m.display_object_key,m.thumbnail_object_key,m.width,m.height,m.duration_seconds,m.guest_name,m.guest_message,m.print_layout,m.print_frame,m.created_at,
     e.id AS event_id,e.slug AS event_slug,e.name AS event_name,e.event_date,e.display_name AS event_display_name,e.upload_enabled AS event_upload_enabled
     FROM media m JOIN events e ON e.id = m.event_id WHERE m.id = ? AND m.status = 'approved' AND (m.media_type = 'video' OR (m.display_object_key IS NOT NULL AND m.thumbnail_object_key IS NOT NULL)) AND ${visible.clause}`).bind(mediaId, ...visible.bindings).first<MediaRow>()
   if (!row) throw new HttpError(404, 'MEDIA_NOT_FOUND', 'This memory could not be found.')

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { QRCodeCard } from '../components/QRCodeCard'
 import { useLocale } from '../context/useLocale'
 import { copy } from '../i18n/copy'
+import '../styles/qr.css'
 
 export default function QrPage() {
   const { locale } = useLocale()

@@ -77,6 +77,7 @@ export const mockSettings: GallerySettings = {
   visibility: resolveGalleryVisibility(DEFAULT_GALLERY_VISIBILITY),
   uploadsEnabled: true,
   autoApproveUploads: false,
+  printOnlyUploads: true,
   liveWallSource: 'all',
   events: mockEvents,
 }

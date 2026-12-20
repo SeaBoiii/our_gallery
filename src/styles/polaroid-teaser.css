@@ -4,12 +4,8 @@
 .polaroid-teaser-art::before { position: absolute; z-index: -1; inset: 12px 1px 7px 15px; transform: rotate(8deg); border: 1px solid #ddd3c2; background: var(--ivory); content: ''; }
 .photobooth-teaser-strip { position: absolute; top: 2px; left: 4px; width: 62px; padding: 5px 5px 6px; border: 1px solid #e3dccd; background: var(--paper); box-shadow: 0 4px 10px #0a22301f; transform: rotate(-7deg); }
 .photobooth-teaser-shots { display: grid; gap: 3px; }
-.photobooth-teaser-shot { display: block; aspect-ratio: 3 / 2; overflow: hidden; background: #dfe4e0; }
+.photobooth-teaser-shot { display: block; aspect-ratio: 4 / 3; overflow: hidden; background: var(--sand); }
 .photobooth-teaser-shot img { width: 100%; height: 100%; object-fit: cover; }
-.photobooth-teaser-shot--1 img { transform-origin: 15% 25%; transform: scale(1.5); }
-.photobooth-teaser-shot--2 img { transform-origin: 85% 40%; transform: scale(1.9); filter: saturate(.65); }
-.photobooth-teaser-shot--3 img { transform-origin: 35% 80%; transform: scale(1.6); filter: sepia(.15); }
-.photobooth-teaser-shot--4 img { transform-origin: 75% 65%; transform: scale(1.35); }
 .photobooth-teaser-signature { display: block; padding-top: 6px; color: var(--navy); font: italic .5rem/1.1 var(--font-display); text-align: center; }
 .photobooth-teaser-plane { position: absolute; right: -4px; bottom: 2px; width: 18px; color: var(--gold-deep); transform: rotate(-18deg); }
 .polaroid-teaser-copy { flex: 1; min-width: 0; }

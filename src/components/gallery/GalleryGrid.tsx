@@ -54,7 +54,7 @@ export function GalleryGrid({ onAddMemory }: { onAddMemory: () => void }) {
     }
     previousPolicy.current = policy
   }, [policy])
-  if (!config) return <div className="gallery-state" role={status === 'error' ? 'alert' : 'status'}><p>{status === 'error' ? (locale === 'en' ? 'The gallery is temporarily unavailable. Please try again.' : 'Galeri tidak tersedia buat sementara waktu. Sila cuba lagi.') : copy[locale].gallery.loading}</p>{status === 'error' ? <button className="button button-secondary" type="button" onClick={() => void refresh().catch(() => undefined)}>{copy[locale].tryAgain}</button> : null}</div>
+  if (!config) return <div className="gallery-state" role={status === 'error' ? 'alert' : 'status'}><p>{status === 'error' ? copy[locale].gallery.unavailable : copy[locale].gallery.loading}</p>{status === 'error' ? <button className="button button-secondary" type="button" onClick={() => void refresh().catch(() => undefined)}>{copy[locale].tryAgain}</button> : null}</div>
   return <ConfiguredGalleryGrid key={policy} config={config} onAddMemory={onAddMemory} />
 }
 
@@ -256,9 +256,9 @@ function ConfiguredGalleryGrid({ config, onAddMemory }: { config: PublicGalleryC
         {!downloadsAvailable && releaseDate ? (
           <p className="download-release-note"><Clock3 aria-hidden="true" size={16} />{t.downloadsOpen(releaseDate)}</p>
         ) : <span />}
-        <div className="gallery-view-switch" role="group" aria-label={locale === 'en' ? 'Gallery layout' : 'Susun atur galeri'}>
-          <button type="button" aria-label={locale === 'en' ? 'Grid view' : 'Paparan grid'} aria-pressed={view === 'grid'} onClick={() => setView('grid')}><LayoutGrid size={17} aria-hidden="true" /><span>Grid</span></button>
-          <button type="button" aria-label={locale === 'en' ? 'Journal view' : 'Paparan jurnal'} aria-pressed={view === 'journal'} onClick={() => setView('journal')}><BookOpen size={17} aria-hidden="true" /><span>{locale === 'en' ? 'Journal' : 'Jurnal'}</span></button>
+        <div className="gallery-view-switch" role="group" aria-label={copy[locale].gallery.layoutAria}>
+          <button type="button" aria-label={copy[locale].gallery.gridView} aria-pressed={view === 'grid'} onClick={() => setView('grid')}><LayoutGrid size={17} aria-hidden="true" /><span>Grid</span></button>
+          <button type="button" aria-label={copy[locale].gallery.journalView} aria-pressed={view === 'journal'} onClick={() => setView('journal')}><BookOpen size={17} aria-hidden="true" /><span>{copy[locale].gallery.journalShort}</span></button>
         </div>
       </GalleryFilters>
       <p className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">

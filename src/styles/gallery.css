@@ -31,14 +31,23 @@
 .memory-caption-meta i { padding-inline: 2px; font-style: normal; color: var(--gold-deep); }
 .memory-open-mark { margin-top: 4px; color: var(--gold-deep); transition: transform 180ms var(--ease-out); }
 
-/* Grid: justified rows keep reading order and every photo's proportions. */
-.memory-grid--grid { --row: 128px; display: flex; flex-wrap: wrap; gap: 6px; }
-.memory-grid--grid::after { flex-grow: 1000; content: ''; }
-.memory-grid--grid > .memory-card, .memory-grid--grid > .memory-skeleton { flex: var(--ratio, 1.333) 1 calc(var(--ratio, 1.333) * var(--row)); }
-.memory-grid--grid .memory-mount { height: 100%; border-radius: 6px; }
-.memory-grid--grid .memory-frame { aspect-ratio: var(--ratio, 1.333) !important; }
+/* Grid: columns keep every print whole at its own proportions, from a 1:3 strip to a Wide Polaroid. */
+.memory-grid--grid { display: block; columns: 2 140px; column-gap: 8px; }
+.memory-grid--grid > .memory-card, .memory-grid--grid > .memory-skeleton { display: block; break-inside: avoid; margin: 0 0 8px; }
+.memory-grid--grid .memory-mount { border-radius: 6px; }
+.memory-grid--grid .memory-frame img { object-fit: contain; }
 .memory-grid--grid .memory-caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .memory-grid--grid .memory-card { position: relative; }
+
+/* A booth print is already a print: show the print itself, never a print inside a print. */
+.memory-card--print .memory-mount { padding: 0 !important; overflow: visible; border-radius: 2px; background: transparent; box-shadow: none !important; }
+.memory-card--print .memory-mount::after { display: none !important; }
+.memory-card--print .memory-frame { background: transparent; box-shadow: 0 1px 2px #0a22301f, 0 10px 22px -12px #0a22305c; }
+.memory-card--print .memory-frame img { object-fit: contain; }
+.memory-grid--journal .memory-card--print .memory-frame { max-height: none; rotate: var(--print-turn, -.6deg); }
+.memory-grid--journal .memory-card--print:nth-child(even) .memory-frame { --print-turn: .8deg; }
+.memory-grid--journal .memory-card--strip { width: 46%; }
+.memory-grid--journal .memory-card--wide { width: 92%; }
 
 /* Journal: one print per row on phones, alternating like pasted pages. */
 .memory-grid--journal { display: grid; gap: 40px; padding-top: 8px; }
@@ -105,7 +114,7 @@
 
 @media (min-width: 640px) {
   .gallery-view-switch button span { display: inline; }
-  .memory-grid--grid { --row: 190px; gap: 10px; }
+  .memory-grid--grid { columns: 3 180px; column-gap: 10px; }
   .gallery-chapters button { min-height: 92px; }
   .chapter-description { display: block; color: var(--muted); }
 }
@@ -114,7 +123,7 @@
   .gallery-surface { margin-top: 36px; }
   .gallery-chapters { max-width: 760px; }
   .memory-grid { margin-top: 32px; }
-  .memory-grid--grid { --row: 250px; gap: 12px; }
+  .memory-grid--grid { columns: 4 220px; column-gap: 12px; }
   /* Editorial spread: alternating wide and narrow prints, still in DOM order. */
   .memory-grid--journal { grid-template-columns: repeat(12, minmax(0, 1fr)); align-items: center; gap: clamp(48px, 6vw, 88px) clamp(24px, 3vw, 44px); }
   .memory-grid--journal .memory-card, .memory-grid--journal .memory-card--portrait { width: 100%; grid-column: span 6; justify-self: stretch; }
@@ -130,7 +139,7 @@
 }
 
 @media (min-width: 1440px) {
-  .memory-grid--grid { --row: 290px; }
+  .memory-grid--grid { columns: 5 240px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

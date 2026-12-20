@@ -91,7 +91,7 @@ describe('live wall presentation and controls', () => {
     await act(async () => vi.advanceTimersByTimeAsync(0))
     expect(screen.getByRole('img', { name: mockGallery[0].guestMessage! })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Pause slideshow' }))
-    await act(async () => vi.advanceTimersByTimeAsync(25_000))
+    await act(async () => vi.advanceTimersByTimeAsync(15_000))
     expect(api.getGallery).toHaveBeenCalledTimes(2)
     expect(screen.getByRole('img', { name: mockGallery[0].guestMessage! })).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('Slideshow paused')
@@ -201,6 +201,17 @@ describe('live arrivals hall', () => {
     await tick(9_000)
     expect(mainPhoto()).toBe(third.displayUrl)
     expect(pile()).toEqual([second.thumbnailUrl, first.thumbnailUrl])
+  })
+
+  it('shows a booth print as the print itself, without a second frame or chin', async () => {
+    const print = { ...photo('print'), print: { layout: 'strip' as const, frame: 'film' as const }, width: 900, height: 2700 }
+    api.getGallery.mockResolvedValue({ items: [print], nextCursor: null })
+    render(tree('solemnisation'))
+    await tick()
+    const figure = document.querySelector('.live-media')!
+    expect(figure).toHaveClass('live-media--print', 'live-media--strip')
+    expect(figure.querySelector('.live-print-chin')).toBeNull()
+    expect(mainPhoto()).toBe(print.displayUrl)
   })
 
   it('drops revoked photos from the pile on the next refresh', async () => {

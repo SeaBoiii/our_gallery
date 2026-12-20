@@ -1,6 +1,4 @@
 import type {
-  AdminGreetingPage,
-  AdminGreetingStats,
   AdminMediaPage,
   AdminSession,
   AdminStats,
@@ -8,8 +6,6 @@ import type {
   ApiEnvelope,
   CompleteUploadRequest,
   CompleteUploadResponse,
-  CreateGreetingRequest,
-  CreateGreetingReceipt,
   EventSlug,
   GalleryEvent,
   GalleryDownloadResponse,
@@ -17,16 +13,15 @@ import type {
   GalleryPage,
   GallerySettings,
   PublicGalleryConfig,
-  GreetingPage,
-  GreetingStatus,
   MediaStatus,
+  BoothSessionResponse,
   PrepareUploadRequest,
   PrepareUploadResponse,
   UploadRefreshResponse,
+  UploadStatusResponse,
 } from '../../shared/contracts'
 import { API_BASE_URL, USE_MOCK_DATA } from '../config'
 import { mockAdminMedia, mockAdminStats, mockGallery, mockSettings } from '../data/mock'
-import { developmentGreetings, MockGreetingError } from '../data/greetings'
 import { applyGalleryVisibilityUpdate, PUBLIC_CONFIG_MAX_AGE_MS, resolveGalleryVisibility, visibleEventSlugs } from '../../shared/visibility'
 
 let developmentSettings: GallerySettings = { ...mockSettings, greetingsEnabled: true, events: mockSettings.events.map((event) => ({ ...event })) }
@@ -186,6 +181,21 @@ export async function prepareUploads(payload: PrepareUploadRequest): Promise<Pre
   return request('/api/uploads/prepare', json(payload), 1)
 }
 
+/** Opens a booth session: a short-lived token the Worker requires before it accepts a print. */
+export async function startBoothSession(): Promise<BoothSessionResponse> {
+  if (USE_MOCK_DATA) {
+    const serial = `AN-${Array.from(crypto.getRandomValues(new Uint8Array(4)), (byte) => '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'[byte % 32]).join('')}`
+    return { token: `mock-booth.${serial}`, serial, expiresAt: new Date(Date.now() + 3 * 3_600_000).toISOString() }
+  }
+  return request('/api/booth/session', json({}), 2)
+}
+
+/** A guest's own upload status, so "My prints" can say when a print reaches the wall. */
+export async function getUploadStatus(mediaId: string): Promise<UploadStatusResponse> {
+  if (USE_MOCK_DATA) return { mediaId, status: 'pending' }
+  return request(`/api/uploads/${encodeURIComponent(mediaId)}/status`, {}, 1)
+}
+
 export async function completeUpload(mediaId: string, payload: CompleteUploadRequest): Promise<CompleteUploadResponse> {
   if (USE_MOCK_DATA) return { mediaId, status: 'pending' }
   return request(`/api/uploads/${encodeURIComponent(mediaId)}/complete`, json(payload), 2)
@@ -245,6 +255,7 @@ export async function updateAdminSettings(settings: AdminSettingsUpdate): Promis
       ...developmentSettings,
       ...(typeof settings.uploadsEnabled === 'boolean' ? { uploadsEnabled: settings.uploadsEnabled } : {}),
       ...(typeof settings.autoApproveUploads === 'boolean' ? { autoApproveUploads: settings.autoApproveUploads } : {}),
+      ...(typeof settings.printOnlyUploads === 'boolean' ? { printOnlyUploads: settings.printOnlyUploads } : {}),
       ...(typeof settings.greetingsEnabled === 'boolean' ? { greetingsEnabled: settings.greetingsEnabled } : {}),
       ...(settings.liveWallSource ? { liveWallSource: settings.liveWallSource } : {}),
       ...(settings.visibility ? { visibility: resolveGalleryVisibility(applyGalleryVisibilityUpdate(developmentSettings.visibility, settings.visibility)) } : {}),
@@ -254,43 +265,3 @@ export async function updateAdminSettings(settings: AdminSettingsUpdate): Promis
   return request<GallerySettings>('/api/admin/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings) })
 }
 
-export async function getGreetings(params: { cursor?: string; limit?: number } = {}): Promise<GreetingPage> {
-  if (USE_MOCK_DATA) return developmentGreetings.list(developmentSettings.greetingsEnabled !== false, params)
-  const query = new URLSearchParams()
-  if (params.cursor) query.set('cursor', params.cursor)
-  if (params.limit) query.set('limit', String(params.limit))
-  return request(`/api/greetings?${query}`, {}, 2)
-}
-
-export async function createGreeting(payload: CreateGreetingRequest): Promise<CreateGreetingReceipt> {
-  if (USE_MOCK_DATA) {
-    try { return developmentGreetings.submit(payload, developmentSettings.greetingsEnabled !== false) }
-    catch (error) {
-      if (error instanceof MockGreetingError) throw new GalleryApiError(error.message, error.code)
-      throw error
-    }
-  }
-  // Turnstile tokens are single-use. The composer obtains a new token for retries.
-  return request('/api/greetings', json(payload))
-}
-
-export async function getAdminGreetings(params: { status?: GreetingStatus; cursor?: string } = {}): Promise<AdminGreetingPage> {
-  if (USE_MOCK_DATA) return developmentGreetings.adminList(params)
-  const query = new URLSearchParams(Object.entries(params).filter((entry): entry is [string, string] => Boolean(entry[1])))
-  return request(`/api/admin/greetings?${query}`)
-}
-
-export async function getAdminGreetingStats(): Promise<AdminGreetingStats> {
-  if (USE_MOCK_DATA) return developmentGreetings.stats()
-  return request('/api/admin/greetings/stats')
-}
-
-export async function updateAdminGreetings(ids: string[], status: 'approved' | 'rejected') {
-  if (USE_MOCK_DATA) return developmentGreetings.update(ids, status)
-  return request<{ updated: number }>('/api/admin/greetings/batch', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, status }) })
-}
-
-export async function deleteAdminGreeting(id: string) {
-  if (USE_MOCK_DATA) return developmentGreetings.delete(id)
-  return request<{ deleted: boolean }>(`/api/admin/greetings/${encodeURIComponent(id)}`, { method: 'DELETE' })
-}

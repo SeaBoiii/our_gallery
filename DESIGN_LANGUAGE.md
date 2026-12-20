@@ -8,11 +8,11 @@ Our Flight, the invitation, is the *departure*: a story that runs from midnight 
 |---|---|
 | **Same series as Our Flight** | Guests arrive from the invitation. The gallery should feel like its next page, not a separate product. Tokens, type families and texture come straight from `our_flight/src/design/tokens.css`. |
 | **Palette sampled from the monogram** | The A&N mark is teal-navy `#033A4E` and champagne `#D9B472`. The previous gallery navy (`#081B31`) and gold (`#A48348`) had drifted, so the logo never quite matched the page. |
-| **Instrument Serif · IBM Plex Mono · system sans** | Serif for display, mono only for real data (flight codes AN2108 / AN2208, dates, counts), and the system sans for reading. All self-hosted with their OFL licences in `public/fonts/`. |
+| **Instrument Serif · Instrument Sans · IBM Plex Mono** | Serif for display, Instrument Sans (its companion, by the same designers) for reading and controls, mono only for real data (flight codes AN2108 / AN2208, dates, counts). Caveat is the handwritten caption style on prints. All self-hosted under the OFL. |
 | **Arrivals metaphor** | Day chapters are flight codes, the photo booth is a ticket with a perforated stub, and new photographs "land" on the live wall. These are gestures guests already know. |
 | **Cotton paper + one songket edge** | The tactile language of the series. The *pucuk rebung* border appears only as a fine gold edge on a few surfaces. |
 | **Photographs first** | Photos keep their own proportions and are never cropped in the viewer or on the wall. Decoration sits around them, never on them. |
-| **Photos only** | Guests share photographs, not video. This keeps uploads quick on venue mobile data and moderation light. Legacy video items still render if one is ever approved. |
+| **Booth prints only** | Guests contribute finished prints from the photo booth, never loose photos or video. Every item in the gallery is a designed keepsake, uploads stay small on venue mobile data, and moderation is about content, not format. |
 
 **Rejected:**
 - **GSAP and scroll-scrubbed scenes:** a gallery has no narrative scroll to drive.
@@ -26,7 +26,7 @@ Our Flight, the invitation, is the *departure*: a story that runs from midnight 
 ## Craft floor
 
 - **Mobile first:** design at 390 × 844, check 360 and 412, then enrich for 768 and 1280.
-- **Text sizes:** body ≥ 16 px; mono labels ≥ 11 px with 0.08 em tracking.
+- **Text sizes:** body 17 px; labels ≥ 12.5 px; buttons 16 px. Guests include grandparents reading in a dim hall.
 - **Targets and actions:** tap targets ≥ 48 px, primary actions in the thumb zone.
 - **One elevation per surface:** a tinted shadow *or* a hairline, never both. Paper radii are 4–14 px.
 - **Text-safe gold:** `--gold-text` (AA on ivory) for small gold text. `--gold` is decorative only.
@@ -73,3 +73,16 @@ CSS only, plus the View Transitions API on the live wall. Transform and opacity,
 ## Performance
 
 Critical path: HTML, CSS, the entry chunk, the regular serif (preloaded) and the hero sky AVIF. The mono font and paper texture are small (15 KB and 14 KB) and load with `font-display: swap`. Gallery thumbnails are lazy, with aspect-ratio boxes so nothing shifts. The live wall preloads only the next photograph.
+
+
+## Prints
+
+A print is the guest's keepsake and the gallery's unit, so it follows its own hierarchy:
+
+1. **The guest's words** first, in their chosen style (classic serif, handwritten Caveat tilted slightly as if written on the print, or typewriter).
+2. **The couple's names** in Instrument Serif with the smaller italic gold ampersand, always centred as a group.
+3. **One line of data** in IBM Plex Mono: `21 AUGUST 2027 · SINGAPORE`, in the guest's language.
+
+The whitewashed A&N stamp, a short gold rule with a folded plane, and the serial number (`Nº AN-7K2Q`) are the only other marks. Each frame composes its own bottom margin: Airmail is a postcard with a Singapore postmark, Boarding pass is a ticket stub with passenger, flight and date. Ornaments are cut out with real transparency so they can sit over a photograph's corner or dark paper. Layouts, frames, looks and stamps are defined once in `shared/printTemplates.ts`.
+
+In the gallery and on the live wall a print is shown **as the print itself**: whole, uncropped, with a paper shadow, never inside a second Polaroid frame. The grid uses columns so a 1:3 strip and a Wide Polaroid sit side by side at their own proportions.

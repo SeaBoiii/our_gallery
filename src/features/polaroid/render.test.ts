@@ -31,9 +31,12 @@ function makeContext() {
     stroke: vi.fn(function (this: { pathPoints: PathPoint[]; strokeRuns: StrokeRun[]; strokeStyle: string; lineWidth: number }) {
       this.strokeRuns.push({ points: [...this.pathPoints], color: this.strokeStyle, width: this.lineWidth })
     }),
-    translate: vi.fn(), rotate: vi.fn(), putImageData: vi.fn(),
+    translate: vi.fn(), rotate: vi.fn(), scale: vi.fn(), putImageData: vi.fn(),
+    arc: vi.fn(), fill: vi.fn(), bezierCurveTo: vi.fn(), setLineDash: vi.fn(), roundRect: vi.fn(),
+    globalCompositeOperation: 'source-over', shadowColor: '', shadowBlur: 0, shadowOffsetY: 0,
     getImageData: vi.fn(() => ({ data: new Uint8ClampedArray([100, 150, 200, 255]) })),
     createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+    createPattern: vi.fn(() => ({ pattern: true })),
     textRuns: [] as TextRun[],
     fillText: vi.fn(function (this: { font: string; fillStyle: string; textRuns: TextRun[] }, text: string, x: number, y: number, maxWidth: number) {
       this.textRuns.push({ text, x, y, maxWidth, fontSize: Number(this.font.match(/([\d.]+)px/)?.[1] ?? 20), font: this.font, fillStyle: this.fillStyle })
@@ -111,7 +114,7 @@ beforeEach(async () => {
     }
     return context as unknown as CanvasRenderingContext2D
   } as unknown as typeof HTMLCanvasElement.prototype.getContext)
-  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => callback(new Blob(['png'], { type: 'image/png' })))
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback, type) => callback(new Blob(['print'], { type: type ?? 'image/png' })))
   Object.defineProperty(document, 'fonts', { configurable: true, value: { load: vi.fn().mockResolvedValue([{}]) } })
   renderer = await import('./render')
 })
@@ -251,20 +254,51 @@ describe('local photo loading and resource ownership', () => {
   })
 })
 
-describe('portable finishes and bounded captions', () => {
-  it('preserves the original and the alpha channel for all finishes', () => {
+const releaseAssets = async () => {
+  for (let round = 0; round < 5; round += 1) {
+    const pending = pendingAssets.splice(0)
+    pending.forEach(release => release())
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+}
+const textOf = (context: MockContext) => context.textRuns.map(run => run.text)
+const sameOrigin = (path: string) => new URL(path, window.location.origin).href
+
+describe('portable looks and bounded captions', () => {
+  it('preserves the original and the alpha channel for every look', () => {
     const original = new Uint8ClampedArray([100, 150, 200, 87])
     const unchanged = original.slice()
     renderer.applyPhotoFinish(unchanged, 'original')
     expect(unchanged).toEqual(original)
     const mono = original.slice()
     renderer.applyPhotoFinish(mono, 'mono')
-    expect(Array.from(mono)).toEqual([143, 143, 143, 87])
+    expect(mono[0]).toBe(mono[1])
+    expect(mono[1]).toBe(mono[2])
+    expect(mono[3]).toBe(87)
     const warm = original.slice()
     renderer.applyPhotoFinish(warm, 'warm')
     expect(warm[0]).toBeGreaterThan(original[0])
     expect(warm[2]).toBeLessThan(original[2])
     expect(warm[3]).toBe(87)
+    for (const look of ['golden', 'soft', 'disposable'] as const) {
+      const pixels = original.slice()
+      renderer.applyPhotoFinish(pixels, look)
+      expect(pixels[3]).toBe(87)
+      expect(Array.from(pixels.slice(0, 3))).not.toEqual(Array.from(original.slice(0, 3)))
+    }
+  })
+
+  it('scales a look by its strength, from untouched to full', () => {
+    const original = new Uint8ClampedArray([100, 150, 200, 255])
+    const none = original.slice()
+    renderer.applyPhotoFinish(none, 'golden', 0)
+    expect(none).toEqual(original)
+    const half = original.slice()
+    const full = original.slice()
+    renderer.applyPhotoFinish(half, 'golden', 0.5)
+    renderer.applyPhotoFinish(full, 'golden', 1)
+    expect(Math.abs(half[2] - original[2])).toBeLessThan(Math.abs(full[2] - original[2]))
   })
 
   it('wraps a whole caption into balanced lines without dropping text', () => {
@@ -281,72 +315,115 @@ describe('portable finishes and bounded captions', () => {
   })
 })
 
-describe('shared preview and PNG renderer', () => {
-  it('draws the full-resolution rotated photo and keeps caption above the wedding names', async () => {
+describe('shared preview and export renderer', () => {
+  it('draws the full-resolution rotated photo and keeps the caption above the wedding names', async () => {
     const canvas = document.createElement('canvas')
     const source = photo()
-    const caption = 'One beautiful day, so many memories, all our favourite people'
+    const caption = 'One beautiful day, so many memories, all our favourite ones'
     await renderer.drawPolaroid(canvas, source, settings({ rotation: 90, zoom: 2, caption, finish: 'mono' }))
     expect(canvas.width).toBe(1200)
     expect(canvas.height).toBe(1500)
     const photoContext = photoLayers()[0]
     expect(photoContext.rotate).toHaveBeenCalledWith(Math.PI / 2)
     expect(photoContext.drawImage.mock.calls[0][0]).toBe(source.source)
-    expect(photoContext.putImageData.mock.calls[0][0].data).toEqual(new Uint8ClampedArray([143, 143, 143, 255]))
+    const [red, green, blue] = photoContext.putImageData.mock.calls[0][0].data
+    expect(red).toBe(green)
+    expect(green).toBe(blue)
     const output = contexts[0]
-    const captionCalls = output.fillText.mock.calls.filter((call) => call[2] < 1280)
-    expect(captionCalls).toHaveLength(2)
-    expect(captionCalls.every((call) => call[2] <= 1248 && call[3] === 984)).toBe(true)
     const names = output.textRuns.find(run => run.text === 'Aleem')!
-    expect(names.fontSize).toBe(60)
-    expect(captionCalls.every(call => call[2] < names.y - names.fontSize)).toBe(true)
-    expect(output.font).toContain('monospace')
+    const captions = output.textRuns.filter(run => caption.includes(run.text) && run.text.length > 8)
+    expect(captions.length).toBeGreaterThanOrEqual(1)
+    expect(captions.map(run => run.text).join(' ')).toBe(caption)
+    expect(captions.every(run => run.y < names.y - names.fontSize * 0.8)).toBe(true)
+    expect(captions.every(run => run.y - run.fontSize > 1128)).toBe(true)
     expect(document.fonts.load).toHaveBeenCalledWith('400 48px "Instrument Serif"')
     expect(document.fonts.load).toHaveBeenCalledWith('italic 400 48px "Instrument Serif"')
+    expect(document.fonts.load).toHaveBeenCalledWith('500 34px "IBM Plex Mono"')
   })
 
-  it('exports the same renderer as a 1200×1500 PNG and releases its temporary canvas', async () => {
+  it('prints the date line in IBM Plex Mono rather than a device fallback', async () => {
+    await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(1), boothSettings({ layout: 'single' }))
+    const date = contexts[0].textRuns.find(run => run.text.includes('AUGUST 2027'))!
+    expect(date.text).toBe('21 AUGUST 2027  ·  SINGAPORE')
+    expect(date.font).toContain('"IBM Plex Mono"')
+  })
+
+  it('prints the date and place in Malay for a Malay print', async () => {
+    await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(1), boothSettings({ layout: 'single', celebration: 'reception', locale: 'ms' }))
+    expect(textOf(contexts[0])).toContain('22 OGOS 2027  ·  SINGAPURA')
+  })
+
+  it('exports the print as a full-size JPEG and releases its temporary canvas', async () => {
     const exportCanvases: HTMLCanvasElement[] = []
-    vi.mocked(HTMLCanvasElement.prototype.toBlob).mockImplementation(function (this: HTMLCanvasElement, callback, type) {
+    vi.mocked(HTMLCanvasElement.prototype.toBlob).mockImplementation(function (this: HTMLCanvasElement, callback, type, quality) {
       exportCanvases.push(this)
       expect(this.width).toBe(1200)
       expect(this.height).toBe(1500)
-      expect(type).toBe('image/png')
-      callback(new Blob(['png-data'], { type: 'image/png' }))
+      expect(type).toBe('image/jpeg')
+      expect(quality).toBe(0.92)
+      callback(new Blob(['jpeg-data'], { type: 'image/jpeg' }))
     })
     const result = await renderer.exportPolaroid(photo(), settings({ celebration: 'solemnisation', frame: 'airmail' }))
-    expect(result.type).toBe('image/png')
-    expect(contexts.some((context) => context.fillText.mock.calls.some((call) => call[0] === '21 AUGUST 2027'))).toBe(true)
+    expect(result.type).toBe('image/jpeg')
+    expect(contexts.some((context) => context.textRuns.some((run) => run.text.startsWith('21 AUGUST 2027')))).toBe(true)
     expect(exportCanvases[0].width).toBe(0)
     expect(exportCanvases[0].height).toBe(0)
+  })
+
+  it('exports a print bundle with display and thumbnail copies made from the same render', async () => {
+    const bundle = await renderer.exportPrintBundle(boothPhotos(), boothSettings({ layout: 'strip' }))
+    expect(bundle.print.type).toBe('image/jpeg')
+    expect([bundle.width, bundle.height]).toEqual([900, 2700])
+    expect(bundle.derivatives.map(item => item.kind)).toEqual(['display', 'thumbnail'])
+    expect(bundle.derivatives[0].intent).toMatchObject({ mimeType: 'image/webp', width: 600, height: 1800 })
+    expect(bundle.derivatives[1].intent).toMatchObject({ mimeType: 'image/webp', width: 160, height: 480 })
+    expect(bitmapDecode).not.toHaveBeenCalled()
   })
 
   it('renders a neutral empty photo slot without adding a sample photo', async () => {
     await renderer.drawPolaroid(document.createElement('canvas'), null, settings())
     expect(contexts[0].fillRect).toHaveBeenCalledWith(72, 72, 1056, 1056)
     expect(photoLayers().length > 0).toBe(false)
-    expect(imageSources).toEqual([new URL('/monogram.png', window.location.origin).href])
+    expect(imageSources).toEqual([sameOrigin('/monogram.png'), sameOrigin('/textures/cotton-paper-512.webp')])
   })
 
-  it('uses only same-origin brand assets and falls back cleanly when assets and fonts fail', async () => {
+  it('uses only same-origin assets and falls back cleanly when assets and fonts fail', async () => {
     failAssets = true
     vi.mocked(document.fonts.load).mockRejectedValue(new Error('offline'))
     const canvas = document.createElement('canvas')
     await renderer.drawPolaroid(canvas, photo(), settings({ frame: 'clouds' }))
     expect(canvas.width).toBe(1200)
-    expect(imageSources.map((source) => new URL(source).pathname)).toEqual(['/monogram.png', '/polaroid-clouds.png'])
+    expect(imageSources.map((source) => new URL(source).pathname)).toEqual(['/monogram.png', '/textures/cotton-paper-512.webp', '/print-assets/clouds-single.webp', '/print-assets/clouds-corner.webp'])
     expect(imageSources.every((source) => new URL(source).origin === window.location.origin)).toBe(true)
-    expect(contexts[0].textRuns.find(run => run.text === 'Aleem')?.fontSize).toBe(96)
+    const names = contexts[0].textRuns.find(run => run.text === 'Aleem')!
+    expect(names.fontSize).toBe(96)
+    expect(names.font).toContain('Georgia')
   })
 
-  it('caches decorative assets between previews and export', async () => {
+  it('retries a decorative asset after a failed load instead of caching the failure', async () => {
+    failAssets = true
+    const canvas = document.createElement('canvas')
+    await renderer.drawPolaroid(canvas, photo(), settings({ frame: 'clouds' }))
+    failAssets = false
+    await renderer.drawPolaroid(canvas, photo(), settings({ frame: 'clouds' }))
+    const cloudLoads = imageSources.filter(source => new URL(source).pathname === '/print-assets/clouds-single.webp')
+    expect(cloudLoads).toHaveLength(2)
+  })
+
+  it('caches decorative assets and fonts between previews and export', async () => {
     const canvas = document.createElement('canvas')
     await renderer.drawPolaroid(canvas, photo(), settings({ frame: 'clouds' }))
     await renderer.drawPolaroid(canvas, photo(), settings({ frame: 'clouds', zoom: 2 }))
     await renderer.exportPolaroid(photo(), settings({ frame: 'clouds' }))
-    expect(imageSources).toHaveLength(2)
-    expect(document.fonts.load).toHaveBeenCalledTimes(2)
-    expect(vi.mocked(document.fonts.load).mock.calls.map(([font]) => font)).toEqual(['400 48px "Instrument Serif"', 'italic 400 48px "Instrument Serif"'])
+    expect(imageSources).toHaveLength(4)
+    expect(vi.mocked(document.fonts.load).mock.calls.map(([font]) => font)).toEqual(['400 48px "Instrument Serif"', 'italic 400 48px "Instrument Serif"', '500 34px "IBM Plex Mono"'])
+  })
+
+  it('loads the handwriting face only for handwritten captions', async () => {
+    await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(1), boothSettings({ layout: 'single', caption: 'With love', captionFont: 'hand' }))
+    expect(document.fonts.load).toHaveBeenCalledWith('400 48px "Caveat Variable"')
+    const caption = contexts[0].textRuns.find(run => run.text === 'With love')!
+    expect(caption.font).toContain('"Caveat Variable"')
   })
 
   it('waits for the italic font face as well as the regular face before drawing the names', async () => {
@@ -354,10 +431,9 @@ describe('shared preview and PNG renderer', () => {
     const italic = new Promise<FontFace[]>(resolve => { finishItalic = resolve })
     vi.mocked(document.fonts.load).mockImplementation(font => font.startsWith('italic') ? italic : Promise.resolve([{} as FontFace]))
     const drawing = renderer.drawPolaroid(document.createElement('canvas'), photo(), settings())
-    await Promise.resolve()
-    await Promise.resolve()
+    for (let tick = 0; tick < 6; tick += 1) await Promise.resolve()
 
-    expect(document.fonts.load).toHaveBeenCalledTimes(2)
+    expect(document.fonts.load).toHaveBeenCalledTimes(3)
     expect(contexts).toHaveLength(0)
     finishItalic([{} as FontFace])
     await drawing
@@ -384,9 +460,8 @@ describe('shared preview and PNG renderer', () => {
     const canvas = document.createElement('canvas')
     const old = renderer.drawPolaroid(canvas, photo(), settings({ caption: 'Old caption', frame: 'clouds' }))
     const recent = renderer.drawPolaroid(canvas, photo(), settings({ caption: 'Current caption' }))
-    pendingAssets[0]()
+    await releaseAssets()
     await recent
-    pendingAssets[1]()
     await old
     const drawnText = contexts.flatMap((context) => context.fillText.mock.calls.map((call) => call[0]))
     expect(drawnText).toContain('Current caption')
@@ -401,42 +476,62 @@ describe('shared preview and PNG renderer', () => {
     const drawing = renderer.drawPolaroid(canvas, source, settings(), { signal: controller.signal })
     controller.abort()
     source.dispose()
-    pendingAssets[0]()
+    await releaseAssets()
     await drawing
     expect(canvas.width).toBe(300)
     expect(contexts).toHaveLength(0)
   })
 
-  it('returns a clear export error when PNG encoding fails', async () => {
+  it('returns a clear export error when JPEG encoding fails', async () => {
     vi.mocked(HTMLCanvasElement.prototype.toBlob).mockImplementation((callback) => callback(null))
     await expect(renderer.exportPolaroid(photo(), settings())).rejects.toMatchObject({ code: 'export' })
+  })
+
+  it('treats a browser that silently returns PNG instead of JPEG as an export failure', async () => {
+    vi.mocked(HTMLCanvasElement.prototype.toBlob).mockImplementation((callback) => callback(new Blob(['png'], { type: 'image/png' })))
+    await expect(renderer.exportPolaroid(photo(), settings())).rejects.toMatchObject({ code: 'export' })
+  })
+
+  it('renders the preview at a reduced scale, including the photo layers', async () => {
+    const canvas = document.createElement('canvas')
+    await renderer.drawPhotobooth(canvas, boothPhotos(), boothSettings({ finish: 'warm' }), { scale: 0.5 })
+    expect([canvas.width, canvas.height]).toEqual([450, 1350])
+    const layer = photoLayers()[0]
+    expect(layer.getImageData).toHaveBeenCalledWith(0, 0, 378, 284)
   })
 })
 
 describe('photobooth layouts and independent crops', () => {
-  const layouts: BoothLayout[] = ['strip', 'grid', 'single']
+  const layouts: BoothLayout[] = ['strip', 'grid', 'single', 'wide']
 
-  it('defaults to a four-photo strip and retains the original single-photo dimensions', () => {
+  it('keeps the four layouts at the sizes the Worker accepts', () => {
     expect(renderer.DEFAULT_BOOTH_SETTINGS.layout).toBe('strip')
     expect(renderer.getBoothLayout('strip')).toMatchObject({ width: 900, height: 2700 })
     expect(renderer.getBoothLayout('grid')).toMatchObject({ width: 1600, height: 1900 })
     expect(renderer.getBoothLayout('single')).toEqual({ width: 1200, height: 1500, photoRects: [{ ...renderer.PHOTO_RECT }] })
+    expect(renderer.getBoothLayout('wide')).toMatchObject({ width: 1500, height: 1260 })
     expect(renderer.normalizeBoothSettings(boothSettings({ layout: 'invalid' as BoothLayout })).layout).toBe('strip')
     const changed = renderer.getBoothLayout('strip')
     changed.photoRects[0].x = -200
     expect(renderer.getBoothLayout('strip').photoRects[0].x).toBe(72)
   })
 
+  it('normalises unknown options and frames that do not suit the layout', () => {
+    const normalized = renderer.normalizeBoothSettings({ layout: 'single', frame: 'film', paper: 'gold' as 'ivory', finish: 'sepia' as 'mono', captionFont: 'comic' as 'hand', stamp: 'unicorn' as 'none', strength: 7, signature: '  Faris   &  Hana  ', serial: 'bad serial!' })
+    expect(normalized).toMatchObject({ frame: 'ivory', paper: 'ivory', finish: 'original', captionFont: 'serif', stamp: 'none', strength: 1, signature: 'Faris & Hana', serial: '' })
+    expect(renderer.normalizeBoothSettings({ layout: 'strip', frame: 'film' }).frame).toBe('film')
+  })
+
   it.each(layouts)('places distinct, non-overlapping photo slots inside the %s frame', (layout) => {
     const dimensions = renderer.getBoothLayout(layout)
-    expect(dimensions.photoRects).toHaveLength(layout === 'single' ? 1 : 4)
+    expect(dimensions.photoRects).toHaveLength(layout === 'single' || layout === 'wide' ? 1 : 4)
     expect(new Set(dimensions.photoRects.map((rect) => `${rect.x},${rect.y}`)).size).toBe(dimensions.photoRects.length)
     dimensions.photoRects.forEach((rect, index) => {
       expect(rect.x).toBeGreaterThan(0)
       expect(rect.y).toBeGreaterThan(0)
       expect(rect.x + rect.width).toBeLessThan(dimensions.width)
       expect(rect.y + rect.height).toBeLessThan(dimensions.height - 200)
-      expect(rect.width / rect.height).toBeCloseTo(layout === 'strip' ? 4 / 3 : 1)
+      expect(rect.width / rect.height).toBeCloseTo(layout === 'strip' ? 4 / 3 : layout === 'wide' ? 1.6 : 1)
       dimensions.photoRects.slice(index + 1).forEach((other) => {
         expect(rect.x + rect.width <= other.x || other.x + other.width <= rect.x || rect.y + rect.height <= other.y || other.y + other.height <= rect.y).toBe(true)
       })
@@ -477,17 +572,16 @@ describe('photobooth layouts and independent crops', () => {
   })
 
   it.each(layouts)('exports all required %s photos at the layout dimensions in slot order', async (layout) => {
-    const entries = boothPhotos(layout === 'single' ? 1 : 4)
-    entries.forEach((entry, index) => { entry.crop.rotation = [0, 90, 180, 270][index] as 0 | 90 | 180 | 270 })
     const dimensions = renderer.getBoothLayout(layout)
+    const entries = boothPhotos(dimensions.photoRects.length)
+    entries.forEach((entry, index) => { entry.crop.rotation = [0, 90, 180, 270][index] as 0 | 90 | 180 | 270 })
     vi.mocked(HTMLCanvasElement.prototype.toBlob).mockImplementation(function (this: HTMLCanvasElement, callback, type) {
       expect(this.width).toBe(dimensions.width)
       expect(this.height).toBe(dimensions.height)
-      expect(type).toBe('image/png')
-      callback(new Blob(['png-data'], { type: 'image/png' }))
+      callback(new Blob(['jpeg-data'], { type }))
     })
     const result = await renderer.exportPhotobooth(entries, boothSettings({ layout, finish: 'warm' }))
-    expect(result.type).toBe('image/png')
+    expect(result.type).toBe('image/jpeg')
     const photoContexts = photoLayers()
     expect(photoContexts).toHaveLength(entries.length)
     photoContexts.forEach((context, index) => {
@@ -499,60 +593,64 @@ describe('photobooth layouts and independent crops', () => {
     expect(entries.every((entry) => vi.mocked(entry.photo.dispose).mock.calls.length === 0)).toBe(true)
   })
 
-  it.each(layouts)('keeps captions, the plane divider, names, date and footer clearly separated in every %s frame', async (layout) => {
+  const frames = ['ivory', 'airmail', 'boarding', 'songket', 'midnight', 'clouds'] as const
+  it.each(layouts)('keeps every frame\'s text below the photos and inside the %s print', async (layout) => {
     const dimensions = renderer.getBoothLayout(layout)
     const photoBottom = Math.max(...dimensions.photoRects.map((rect) => rect.y + rect.height))
-    for (const frame of ['ivory', 'airmail', 'clouds'] as const) {
-      for (const celebration of ['solemnisation', 'reception'] as const) {
-        for (const caption of ['', '   \n ', 'Forever together', 'One beautiful day, so many memories, our favourite people']) {
+    for (const frame of frames) {
+      for (const caption of ['', 'Forever together', 'One beautiful day, so many memories, our favourite people']) {
+        for (const captionFont of ['serif', 'type'] as const) {
           const contextIndex = contexts.length
-          await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(), boothSettings({
-            layout, frame, celebration, caption,
-          }))
+          await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(), boothSettings({ layout, frame, caption, captionFont, signature: caption ? 'Faris & Hana' : '' }))
           const output = contexts[contextIndex]
-          const [borderX, borderY, borderWidth, borderHeight] = output.strokeRect.mock.calls[0]
-          const bottomRule = borderY + borderHeight
-          expect(output.textRuns.length).toBeGreaterThanOrEqual(6)
-          output.textRuns.forEach((run) => {
-            // Include conservative ascender/descender extents, not only text baselines.
+          // Postmark ring letters are drawn around a translated origin, so only whole runs are positioned here.
+          const footerRuns = output.textRuns.filter(run => (run.text.length > 1 || run.text === '&') && !(frame === 'boarding' && run.y < dimensions.photoRects[0].y))
+          expect(footerRuns.length).toBeGreaterThanOrEqual(4)
+          footerRuns.forEach((run) => {
             expect(run.y - run.fontSize).toBeGreaterThan(photoBottom)
-            expect(run.y + run.fontSize * 0.3).toBeLessThan(bottomRule - 12)
-            expect(run.x - run.maxWidth / 2).toBeGreaterThan(borderX)
-            expect(run.x + run.maxWidth / 2).toBeLessThan(borderX + borderWidth)
+            expect(run.y + run.fontSize * 0.3).toBeLessThan(dimensions.height)
           })
           const names = output.textRuns.filter(run => ['Aleem', '&', 'Nurulain'].includes(run.text))
           expect(names).toHaveLength(3)
-          const date = output.textRuns.find((run) => run.text.includes('AUGUST 2027'))!
-          const detail = output.textRuns.find(run => run.text === 'SINGAPORE  /  FOREVER')!
-          const kicker = output.textRuns.find(run => run.text === 'OUR WEDDING')
-          expect(date.fontSize).toBe(layout === 'strip' ? 28 : 34)
-          expect(date.fillStyle).toBe('#033a4e')
-          expect(date.text).toBe(celebration === 'solemnisation' ? '21 AUGUST 2027' : '22 AUGUST 2027')
-          expect(Math.max(...names.map(run => run.y + run.fontSize * 0.25)) + 4).toBeLessThan(date.y - date.fontSize)
-          expect(date.y + date.fontSize * 0.25 + 4).toBeLessThan(detail.y - detail.fontSize)
-          const captions = output.textRuns.filter(run => !names.includes(run) && run !== date && run !== detail && run !== kicker)
-          expect(captions.length).toBeLessThanOrEqual(2)
-          expect(captions.map(run => run.text).join(' ')).toBe(caption.trim())
-          expect(Boolean(kicker)).toBe(!caption.trim())
-
-          const marks = output.strokeRuns.filter(run => run.points.length && run.points.every(point => point.y > photoBottom))
-          expect(marks).toHaveLength(2)
-          const divider = marks.find(run => run.points.every(point => point.y === run.points[0].y))!
-          const plane = marks.find(run => run !== divider)!
-          expect(divider.points.filter(point => point.kind === 'move')).toHaveLength(2)
-          expect(divider.color).toBe('#c9a465')
-          expect(plane.color).toBe(divider.color)
-          expect(plane.points.length).toBeGreaterThanOrEqual(5)
-          const planeTop = Math.min(...plane.points.map(point => point.y))
-          const planeBottom = Math.max(...plane.points.map(point => point.y))
-          expect(planeTop).toBeLessThan(divider.points[0].y)
-          expect(planeBottom).toBeGreaterThan(divider.points[0].y)
-          expect(planeBottom + 4).toBeLessThan(Math.min(...names.map(run => run.y - run.fontSize * 0.8)))
-          const aboveDivider = kicker ? [kicker] : captions
-          expect(Math.max(...aboveDivider.map(run => run.y + run.fontSize * 0.25)) + 4).toBeLessThan(planeTop)
+          if (caption) {
+            const captionRuns = output.textRuns.filter(run => caption.includes(run.text) && run.text.length > 8)
+            expect(captionRuns.map(run => run.text).join(' ')).toBe(caption)
+            expect(Math.max(...captionRuns.map(run => run.y))).toBeLessThan(names[0].y)
+          }
+          if (frame === 'boarding') expect(output.textRuns.some(run => run.text === 'AN2108')).toBe(true)
+          else expect(output.textRuns.some(run => run.text === '21 AUGUST 2027  ·  SINGAPORE')).toBe(true)
         }
       }
     }
+  })
+
+  it.each(['orchid', 'jasmine', 'kraft', 'midnight'] as const)('draws the %s frame with its own artwork and the names', async frame => {
+    await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(1), boothSettings({ layout: 'single', frame }))
+    const expected = { orchid: ['/print-assets/orchid-corner.webp'], jasmine: ['/print-assets/jasmine-corner.webp'], kraft: ['/print-assets/kraft-paper.webp', '/print-assets/washi-1.webp', '/print-assets/washi-2.webp'], midnight: ['/print-assets/midnight-paper.webp'] }[frame]
+    const paths = imageSources.map(source => new URL(source).pathname)
+    expected.forEach(path => expect(paths).toContain(path))
+    expect(textOf(contexts[0])).toEqual(expect.arrayContaining(['Aleem', 'Nurulain', '21 AUGUST 2027  ·  SINGAPORE']))
+    const used = [...contexts[0].drawImage.mock.calls, ...contexts[0].createPattern.mock.calls].filter(call => expected.some(path => (call[0] as { src?: string }).src?.endsWith(path)))
+    expect(used.length).toBeGreaterThan(0)
+  })
+
+  it('screens a light leak over each photograph only when chosen', async () => {
+    await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(1), boothSettings({ layout: 'single' }))
+    expect(imageSources.some(source => source.endsWith('/print-assets/light-leak.webp'))).toBe(false)
+    await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(1), boothSettings({ layout: 'single', leak: true }))
+    expect(contexts.some(context => context.drawImage.mock.calls.some(call => (call[0] as { src?: string }).src?.endsWith('/print-assets/light-leak.webp')))).toBe(true)
+  })
+
+  it('draws the film frame for strips with its frame numbers', async () => {
+    await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(), boothSettings({ layout: 'strip', frame: 'film' }))
+    expect(textOf(contexts[0])).toEqual(expect.arrayContaining(['01A', '02A', '03A', '04A', 'Aleem', 'Nurulain']))
+  })
+
+  it('adds the optional stamp, camera date imprint and serial over the print', async () => {
+    await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(1), boothSettings({ layout: 'single', stamp: 'plane', dateStamp: true, serial: 'AN-7K2Q' }))
+    const text = textOf(contexts[0])
+    expect(text).toContain("'27 8 21")
+    expect(text).toContain('Nº AN-7K2Q')
   })
 
   it('allows incomplete previews but rejects incomplete exports before reading any sources', async () => {
@@ -567,32 +665,19 @@ describe('photobooth layouts and independent crops', () => {
     expect(HTMLCanvasElement.prototype.toBlob).not.toHaveBeenCalled()
   })
 
-  it.each(layouts)('gives empty and whitespace captions larger names without reserving caption lines in %s', async layout => {
+  it.each(layouts)('gives an uncaptioned %s print larger names and only the essential lines', async layout => {
     for (const caption of ['', '   \n  ']) {
       const contextIndex = contexts.length
       await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(), boothSettings({ layout, caption }))
-      const output = contexts[contextIndex]
-      expect(output.textRuns.map(run => run.text)).toEqual(['OUR WEDDING', 'Aleem', 'Nurulain', '&', '21 AUGUST 2027', 'SINGAPORE  /  FOREVER'])
-      expect(output.textRuns.find(run => run.text === 'Aleem')?.fontSize).toBe(layout === 'strip' ? 82 : 96)
-      // The monogram is a large, whitewashed stamp tilted into the bottom-left corner, clear of the names.
-      const monogram = output.drawImage.mock.calls.find(call => (call[0] as { src?: string }).src?.endsWith('/monogram.png'))!
-      expect(monogram).toBeDefined()
-      expect(output.rotate).toHaveBeenCalled()
-      const [stampX, stampY] = output.translate.mock.calls.at(-1)! as [number, number]
-      const [stampWidth, stampHeight] = [monogram[3] as number, monogram[4] as number]
-      const tilt = Math.abs(output.rotate.mock.calls.at(-1)![0] as number)
-      const stampHalfWidth = (stampWidth * Math.cos(tilt) + stampHeight * Math.sin(tilt)) / 2
-      const stampHalfHeight = (stampWidth * Math.sin(tilt) + stampHeight * Math.cos(tilt)) / 2
-      const names = output.textRuns.filter(run => ['Aleem', '&', 'Nurulain'].includes(run.text))
-      const dated = output.textRuns.filter(run => ['21 AUGUST 2027', 'SINGAPORE  /  FOREVER'].includes(run.text))
-      expect(stampX + stampHalfWidth).toBeLessThan(renderer.getBoothLayout(layout).width / 2)
-      expect(stampY - stampHalfHeight).toBeGreaterThan(Math.max(...names.map(run => run.y)))
-      expect(dated).toHaveLength(2)
-      expect(output.globalAlpha).toBeLessThan(0.25)
+      expect(textOf(contexts[contextIndex])).toEqual(['Aleem', 'Nurulain', '&', '21 AUGUST 2027  ·  SINGAPORE'])
     }
-    const contextIndex = contexts.length
+    const captioned = contexts.length
     await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(), boothSettings({ layout, caption: 'Forever together' }))
-    expect(contexts[contextIndex].textRuns.find(run => run.text === 'Aleem')?.fontSize).toBe(layout === 'strip' ? 48 : 60)
+    const uncaptioned = contexts.length
+    await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(), boothSettings({ layout, caption: '' }))
+    const withCaption = contexts[captioned].textRuns.find(run => run.text === 'Aleem')!.fontSize
+    const without = contexts[uncaptioned].textRuns.find(run => run.text === 'Aleem')!.fontSize
+    expect(without).toBeGreaterThan(withCaption)
   })
 
   it.each(layouts)('centres the %s names as a group around a smaller italic gold ampersand', async layout => {
@@ -634,10 +719,10 @@ describe('photobooth layouts and independent crops', () => {
   it('uses the dedicated narrow cloud asset for strips and a neutral fallback if that asset fails', async () => {
     failAssets = true
     await renderer.drawPhotobooth(document.createElement('canvas'), boothPhotos(), boothSettings({ frame: 'clouds' }))
-    expect(imageSources.map(source => new URL(source).pathname)).toEqual(['/monogram.png', '/photobooth-strip-clouds.png'])
+    expect(imageSources.map(source => new URL(source).pathname)).toContain('/print-assets/clouds-strip.webp')
     expect(contexts[0].fillRect).toHaveBeenCalledWith(0, 0, 900, 2700)
     expect(contexts[0].drawImage.mock.calls.some(call => call.length === 9)).toBe(false)
-    expect(contexts[0].textRuns.map(run => run.text)).toEqual(['OUR WEDDING', 'Aleem', 'Nurulain', '&', '21 AUGUST 2027', 'SINGAPORE  /  FOREVER'])
+    expect(textOf(contexts[0])).toEqual(['Aleem', 'Nurulain', '&', '21 AUGUST 2027  ·  SINGAPORE'])
   })
 
   it('snapshots slot order and crops while optional assets load', async () => {
@@ -647,7 +732,7 @@ describe('photobooth layouts and independent crops', () => {
     const drawing = renderer.drawPhotobooth(document.createElement('canvas'), entries, boothSettings())
     entries[0].crop.rotation = 180
     entries.reverse()
-    pendingAssets[0]()
+    await releaseAssets()
     await drawing
     const drawn = photoLayers()
     expect(drawn[0].drawImage.mock.calls[0][0]).toBe(first.source)
@@ -659,13 +744,27 @@ describe('photobooth layouts and independent crops', () => {
     const canvas = document.createElement('canvas')
     const old = renderer.drawPhotobooth(canvas, boothPhotos(), boothSettings({ frame: 'clouds' }))
     const recent = renderer.drawPolaroid(canvas, photo(), settings({ caption: 'Current single' }))
-    pendingAssets[0]()
+    await releaseAssets()
     await recent
-    pendingAssets[1]()
     await old
     expect(canvas.width).toBe(1200)
     expect(canvas.height).toBe(1500)
     expect(photoLayers()).toHaveLength(1)
     expect(contexts[0].textRuns.some((run) => run.text === 'Current single')).toBe(true)
+  })
+})
+
+describe('grapheme-safe captions', () => {
+  it('never splits a flag or a ZWJ emoji across caption lines', () => {
+    const flag = '🇸🇬'
+    const couple = '👩🏻‍❤️‍👨🏻'
+    const caption = `Selamat${flag}${couple}pengantin`
+    const lines = renderer.fitCaptionLines(caption, 9, (text) => renderer.graphemes(text).length)
+    expect(lines).toHaveLength(2)
+    expect(lines.join('')).toBe(caption)
+    expect(lines.some(line => line.includes(flag))).toBe(true)
+    expect(lines.some(line => line.includes(couple))).toBe(true)
+    expect(renderer.graphemes(flag)).toHaveLength(1)
+    expect(renderer.graphemes(couple)).toHaveLength(1)
   })
 })

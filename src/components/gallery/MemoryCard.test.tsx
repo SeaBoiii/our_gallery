@@ -30,6 +30,13 @@ describe('journal photographs', () => {
     expect(screen.getByText(memory.guestMessage!)).toBeInTheDocument()
   })
 
+  it('marks a booth print so it is shown whole, without a second mount', () => {
+    render(card({ ...memory, width: 900, height: 2700, print: { layout: 'strip', frame: 'film' } }))
+    const button = screen.getByRole('button')
+    expect(button).toHaveClass('memory-card--print', 'memory-card--strip')
+    expect(screen.getByRole('img')).toHaveAttribute('height', '2700')
+  })
+
   it('uses a display derivative if a thumbnail fails, and still opens the viewer if both fail', () => {
     const open = vi.fn()
     render(card(memory, open))
